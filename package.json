@@ -1,0 +1,17 @@
+{
+  "name": "byeolbureum-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/http.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "astronomy-engine": "2.1.19",
+    "zod": "4.6.7"
+  }
+}

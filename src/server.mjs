@@ -1,0 +1,107 @@
+import { readFileSync } from 'node:fs'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { z } from 'zod/v4'
+import { createPlanning, parseInstant } from './planning.mjs'
+import { createProviders } from './providers.mjs'
+
+const location = z.union([
+  z.string().trim().min(2).max(120).describe('한국의 장소명 또는 도로명 주소'),
+  z.strictObject({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180),
+    label: z.string().trim().min(1).max(120).optional() }).describe('WGS84 좌표'),
+])
+const instant = z.string().max(35).refine(value => {
+  try { parseInstant(value); return true } catch { return false }
+}, '유효한 ISO 8601 날짜와 시각을 입력하세요.').describe('ISO 8601 날짜와 시각. 오프셋이 없으면 한국 시간. 예시 2026-12-02T22:00:00+09:00')
+const kinds = ['천문 시설', '산·등산로 주변', '전망 지점', '야영장', '해변', '공원·야외 쉼터']
+const shape = z.looseObject({})
+const agentInstructions = readFileSync(new URL('../AGENT-INSTRUCTIONS.md', import.meta.url), 'utf8')
+const outputBase = {
+  status: z.string(), timezone: z.literal('Asia/Seoul').optional(), evaluated_at: z.string().optional(),
+  message: z.string().optional(), access: shape.optional(),
+}
+const toolSpecs = {
+  find_nearest_stargazing_spot: {
+    title: '가까운 곳에서 별 관측 조건 개선 찾기',
+    description: '“지금 별이 보고 싶어”, “동대구역 근처 관측 장소”, “30분 이내로 다시”에 사용합니다. 이름 없는 격자 좌표를 출발지와 같은 시각에 비교합니다. 도착 시각의 기상 장해 또는 공간 표본을 넘는 지역 야간광 개선을 확인하고, 추천과 조건부 추천은 확인한 후보의 차량·보행 합계가 짧은 순으로 선택합니다. recommendation_status와 불확실성을 전달하세요. travel_advice=withhold인 좌표는 참고용이며 이동을 권하지 마세요. lighting_tradeoff이면 출발지보다 가까운 등록 조명과 불확실성을 설명하세요. stay_at_origin이면 이동을 권하지 않습니다. 관측 조건과 야간 출입·주차 가능 여부를 구분하세요. 별 가시성을 보장하지 않습니다. 출발 위치·시간·품질·이동 제한은 사용자가 지정한 값을 유지합니다. 숙박은 요청 시에만 조회합니다.',
+    input: z.strictObject({ origin: location, depart_at: instant.optional().describe('ISO 8601 출발 시각. 지금 출발이면 생략합니다. 낮에 오늘 밤 관측을 계획하면 오늘 저녁 시각을 명시하고 가정을 알리세요. 운전 한도만 변경하면 이전 출발 시각을 유지하세요.'),
+      observe_from: instant.optional().describe('사용자가 명시한 관측 가능 시작 시각. 출발 시간이 아닙니다.'),
+      observe_until: instant.optional().describe('사용자가 명시한 관측 종료 시각. 차량과 보행을 마치고 이 시각 전에 관측을 시작해야 합니다.'),
+      max_travel_minutes: z.number().int().min(1).max(180).optional().describe('최대 주행 분, 기본 45'),
+      search_radius_km: z.number().positive().max(80).optional().describe('관측 좌표까지의 직선 탐색 반경 km, 기본 30'),
+      include_lodging: z.boolean().optional().describe('결과 주변의 지도 등록 숙박 조회, 기본 false'),
+      min_observation_quality: z.number().min(0).max(100).optional().describe('사용자가 명시한 상대 관측 품질 하한, 기본 없음'),
+    }),
+    output: { origin: shape.optional(), origin_observation: shape.nullable().optional(), search: shape.optional(),
+      requested_observation_window: shape.optional(),
+      candidate: shape.nullable().optional(), reason: z.string().optional() },
+  },
+  lookup_observation_amenities: {
+    title: '관측 좌표 주변 주차 또는 숙박 조회',
+    description: '이미 아는 관측 위치 주변의 지도 등록 주차를 조회합니다. 숙박을 요청한 경우에만 include_lodging을 설정하세요. 운영·예약·야간 출입·주차 가능 여부는 미확인입니다. 관측 점수나 차량 경로는 계산하지 않습니다.',
+    input: z.strictObject({ location, include_lodging: z.boolean().optional(),
+      parking_radius_meters: z.number().int().min(1).max(2000).optional(),
+      lodging_radius_meters: z.number().int().min(1).max(20000).optional() }),
+    output: { location: shape.optional(), amenities: shape.optional(), reason: z.string().optional() },
+  },
+  evaluate_location: {
+    title: '한 장소의 별 관측 조건 확인',
+    description: '“오늘 대구에서 별을 볼 수 있을까?”처럼 특정 장소와 시각의 기상·대기질 예보, 월간 또는 연간 지역 야간광, 달·태양 고도와 기존 참고 점수를 확인합니다. 시간대 비교에는 get_best_time을 쓰세요. 지역 전체 요청에는 대표 관측 시각을 명시하고 결과의 대표 위치를 밝히세요.',
+    input: z.strictObject({ location, observe_at: instant }),
+    output: { location: shape.optional(), score: z.number().nullable().optional(), sources: shape.optional() },
+  },
+  find_stargazing_spots: {
+    title: '출발지 근처의 관측 후보 탐색',
+    description: '한국의 주변 관측 장소를 여러 개 비교하거나 차량 외 이동의 주변 후보를 찾는 기존 도구입니다. 출발지 대비 개선과 차량 시간을 비교할 때는 find_nearest_stargazing_spot을 사용하세요. 지도 주차, 차량 경로, 어두운 한 시간의 기상과 관측 점수를 표시합니다. 차량 외 이동 예산과 현장 접근은 미확인입니다.',
+    input: z.strictObject({
+      origin: location, observe_at: instant, travel_mode: z.enum(['car', 'walk', 'bicycle', 'transit']),
+      max_travel_minutes: z.number().int().min(1).max(180).optional(),
+      max_distance_km: z.number().positive().max(200).optional(),
+      flexible_hours: z.number().int().min(0).max(4).optional().describe('희망 시각 이후 관측 시작의 최대 정시 이동 범위'),
+      require_mapped_parking: z.boolean().optional().describe('지도 등록 주차장이 있는 후보만 포함'),
+      kinds: z.array(z.enum(kinds)).min(1).max(kinds.length).optional(),
+    }).refine(input => input.max_travel_minutes !== undefined || input.max_distance_km !== undefined,
+      '최대 이동 시간 또는 거리를 입력하세요.'),
+    output: { origin: shape.optional(), search: shape.optional(), candidates: z.array(shape).optional(),
+      nearest_qualified_by_road_distance: z.string().nullable().optional() },
+  },
+  get_best_time: {
+    title: '시간대별 별 관측 조건 비교',
+    description: '현재 위치에서 오늘 밤 언제 별을 볼 만한지, 지정한 관측 시간에 조건이 어떤지 확인합니다. 밤마다 가장 높은 정시 1시간 구간을 반환합니다. 그 구간을 만들 정시 표본이 두 개 미만이면 requested_interval_assessment를 확인하세요. 조회 구간은 최대 72시간입니다.',
+    input: z.strictObject({ location, start_at: instant, end_at: instant }),
+    output: { location: shape.optional(), sources: shape.optional(), hourly: z.array(shape).optional(),
+      requested_interval_assessment: shape.optional(),
+      recommended_windows: z.array(shape).optional() },
+  },
+  compare_locations: {
+    title: '관측 장소별 조건 비교',
+    description: '2~6개 관측 장소를 같은 시각의 날씨·월간 야간광·달빛과 정책 점수로 비교합니다. 선택 출발지에서 국내 차량 경로가 조회될 때만 주행 시간을 반환합니다. 장소가 지정되지 않으면 이름이나 좌표를 확인하세요.',
+    input: z.strictObject({ locations: z.array(location).min(2).max(6), observe_at: instant, origin: location.optional() }),
+    output: { sites: z.array(shape).optional(), highest_usable_scores: z.array(z.string()).optional() },
+  },
+}
+
+export function createServer({ providers = createProviders(), clock = Date.now } = {}) {
+  const planning = createPlanning({ providers, clock })
+  const server = new McpServer({ name: 'byeolbureum-starcaller', version: '0.4.0' }, {
+    instructions: agentInstructions,
+  })
+  for (const [name, spec] of Object.entries(toolSpecs)) {
+    server.registerTool(name, {
+      title: spec.title, description: spec.description, inputSchema: spec.input,
+      outputSchema: z.looseObject({ ...outputBase, ...spec.output }),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+    }, async (args, extra) => {
+      try {
+        const value = await planning[name](args, extra.signal)
+        return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value }
+      } catch (error) {
+        const timedOut = error?.name === 'TimeoutError' || extra.signal.aborted
+        const value = { status: timedOut ? 'request_interrupted' : 'service_error',
+          message: timedOut ? '요청이 취소되었거나 처리 제한 시간을 넘었습니다.' : '자료를 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' }
+        console.error('[starcaller]', name, value.status)
+        return { isError: true, content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value }
+      }
+    })
+  }
+  return server
+}

@@ -1,0 +1,19 @@
+# 로컬 비밀과 설치 파일
+.env
+.env.*
+node_modules/
+.DS_Store
+
+# Codex 작업 설정
+.codex/
+.agents/
+AGENTS.md
+/PROJECT.md
+
+# 검증 자료와 로컬 실행기
+/test/
+/scripts/
+/reports/
+/data/validation/
+/src/stdio.mjs
+/core/location-search-service.mjs

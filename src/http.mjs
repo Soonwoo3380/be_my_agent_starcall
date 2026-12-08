@@ -15,7 +15,9 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 const digest = value => createHash('sha256').update(value).digest()
-const expected = token ? digest(`Bearer ${token}`) : null
+const expected = token ? digest(token) : null
+const matchesToken = value =>
+  expected !== null && typeof value === 'string' && timingSafeEqual(digest(value), expected)
 const providers = createProviders()
 
 const discoveryMethods = new Set([
@@ -39,12 +41,12 @@ const server = createHttpServer(async (request, response) => {
     return
   }
   const authorization = request.headers.authorization
-  const authenticated =
-    expected !== null &&
-    authorization !== undefined &&
-    timingSafeEqual(digest(authorization), expected)
+  const serviceToken = request.headers['x-starcaller-token']
+  const bearerToken = authorization?.startsWith('Bearer ') ? authorization.slice(7) : undefined
+  const authenticated = matchesToken(bearerToken) || matchesToken(serviceToken)
 
-  if (!authenticated && (authorization !== undefined || request.method !== 'POST')) {
+  const hasCredentials = authorization !== undefined || serviceToken !== undefined
+  if (!authenticated && (hasCredentials || request.method !== 'POST')) {
     response.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end()
     return
   }

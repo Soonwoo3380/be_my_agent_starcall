@@ -119,14 +119,14 @@ const ground = edge => (!edge.bridge || edge.bridge === 'no') && (!edge.layer ||
 const candidateEdge = edge => ground(edge) && ['footway','pedestrian','path'].includes(edge.highway) &&
   !edge.crossing && !['crossing','sidewalk','traffic_island','link'].includes(edge.footway)
 
-export function nearbyWalkObservation({point,radiusMeters=maxSearchRadius,at}) {
+export function nearbyWalkObservation({point,radiusMeters=maxSearchRadius,at,nightAccessRequired=false}) {
   const data = open()
   if (unavailable(data?.metadata,at,[point]) || !Number.isFinite(radiusMeters) ||
       radiusMeters < 0 || radiusMeters > maxSearchRadius) return null
   const g=graph([point],radiusMeters+alignmentMeters)
   const candidates=[]
   for(const edge of g.edges) {
-    if(!candidateEdge(edge)) continue
+    if(!candidateEdge(edge) || nightAccessRequired && edge.opening !== '24/7') continue
     const projection=project(point,edge)
     if(projection.gap>radiusMeters) continue
     const midpoint={lat:(edge.a.lat+edge.b.lat)/2,lng:(edge.a.lng+edge.b.lng)/2}

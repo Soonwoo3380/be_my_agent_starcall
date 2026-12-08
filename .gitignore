@@ -11,7 +11,8 @@ AGENTS.md
 /PROJECT.md
 
 # 검증 자료와 로컬 실행기
-/test/
+/test/*
+!/test/plan-stargazing.test.mjs
 /scripts/
 /reports/
 /data/validation/

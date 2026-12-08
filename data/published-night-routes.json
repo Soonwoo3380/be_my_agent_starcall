@@ -1,0 +1,20 @@
+[
+  {
+    "name": "강정보 디아크 야외 광장 인근 산책로",
+    "observationCoordinates": { "lat": 35.83872353, "lng": 128.46754992 },
+    "parking": {
+      "name": "디아크 주차장",
+      "kind": "parking",
+      "lat": 35.841848,
+      "lng": 128.4673593,
+      "url": "https://www.openstreetmap.org/way/609528215",
+      "approach": { "lat": 35.8416616, "lng": 128.4679467 }
+    },
+    "pedestrianWayIds": [609395873, 609528228, 299783686],
+    "sources": {
+      "site": "https://blog.naver.com/daegu_news/223149659042",
+      "parking": "https://www.alioplus.go.kr/facilities/facltDetail.do?facltSeq=5872&typ=region"
+    },
+    "checkedDateKst": "2026-12-08"
+  }
+]

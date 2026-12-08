@@ -9,6 +9,7 @@ import { loadNightlights, locationResponses, providers, providerUrl, readLatestN
 import { observingFacilities } from '../core/observing-facilities.ts'
 import { readLandBoundary, readLodging, readSnapshot } from './osm-snapshot.mjs'
 import { observingNaturalSpots } from '../core/observing-natural-spots.ts'
+import publishedNightRoutes from '../data/published-night-routes.json' with { type: 'json' }
 
 export const weatherFields = {
   cloud_cover: '%', weather_code: 'wmo code', precipitation_probability: '%',
@@ -188,6 +189,10 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
 
   return {
     resolve, conditions, forecasts, regionalData, route, space, amenities, localLighting, observationWalk, nearbyWalkObservation,
+    nightAccessCandidates(origin, radius, at) {
+      return publishedNightRoutes.filter(site => at >= Date.parse(`${site.checkedDateKst}T00:00:00+09:00`) &&
+        haversineMeters(origin, site.observationCoordinates) <= radius)
+    },
     async nearbyName(point, signal) {
       const snapshot = await snapshotLoader().catch(() => null)
       signal.throwIfAborted()

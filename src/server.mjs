@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod/v4'
 import { createPlanning, parseInstant } from './planning.mjs'
 import { createProviders } from './providers.mjs'
+import { formatObservationPlan } from './observation-plan-answer.mjs'
 
 const location = z.union([
   z.string().trim().min(2).max(120).describe('한국의 장소명 또는 도로명 주소'),
@@ -20,6 +21,24 @@ const outputBase = {
   message: z.string().optional(), access: shape.optional(),
 }
 const toolSpecs = {
+  plan_stargazing: {
+    title: '별 관측 계획 한 번에 찾기',
+    description: '“별 보고 싶어”, “오늘 어렵다면 다음 관측 날짜·위치·경로·볼거리” 등 일반 관측 계획은 이 도구를 한 번 호출하세요. 오늘 좋은 곳을 우선하고, 오늘 어려우면 예보 범위에서 좋은 때를 찾습니다. 차로 1시간은 travel_mode=car, max_travel_minutes=60입니다. 위치만 있으면 그 자리에서 확인합니다. 이동 수단과 한도는 추정하지 마세요. tool content의 한국어 계획을 전달하고 장소·시각·경로·볼거리를 꾸며내지 마세요.',
+    input: z.strictObject({ origin: location.optional(),
+      travel_mode: z.enum(['car', 'walk', 'bicycle', 'transit']).optional(),
+      max_travel_minutes: z.number().int().min(1).max(180).optional().describe('차량 이동은 주행 시간 한도, 주차 후 도보는 별도'),
+      search_radius_km: z.number().positive().max(80).optional().describe('직선 탐색 반경. 이동 한도는 별도로 적용합니다.'),
+      depart_at: instant.optional().describe('사용자가 출발 시각을 정한 경우에만 전달'),
+      observe_at: instant.optional().describe('사용자가 정한 단일 관측 시각. 시간대 시작·종료와 함께 보내지 않음'),
+      observe_from: instant.optional().describe('사용자가 지정한 관측 시작 시각'),
+      observe_until: instant.optional().describe('사용자가 지정한 관측 종료 시각'),
+      timing_preference: z.enum(['today_first', 'best_available']).optional().describe('날짜 상관없이 가장 좋은 때를 요청하면 best_available'),
+    }).refine(args => args.observe_at === undefined || args.observe_from === undefined && args.observe_until === undefined,
+      '단일 관측 시각과 관측 구간을 함께 입력할 수 없습니다.'),
+    output: { origin: shape.optional(), search: shape.optional(), plan: shape.optional(),
+      reason: z.string().optional(), tonight_reason: z.string().optional() },
+    formatAnswer: formatObservationPlan,
+  },
   find_nearest_stargazing_spot: {
     title: '가까운 곳에서 별 관측 조건 개선 찾기',
     description: '“지금 별이 보고 싶어”, “동대구역 근처 관측 장소”, “30분 이내로 다시”에 사용합니다. 이름 없는 격자 좌표를 출발지와 같은 시각에 비교합니다. 도착 시각의 기상 장해 또는 공간 표본을 넘는 지역 야간광 개선을 확인하고, 추천과 조건부 추천은 확인한 후보의 차량·보행 합계가 짧은 순으로 선택합니다. recommendation_status와 불확실성을 전달하세요. travel_advice=withhold인 좌표는 참고용이며 이동을 권하지 마세요. lighting_tradeoff이면 출발지보다 가까운 등록 조명과 불확실성을 설명하세요. stay_at_origin이면 이동을 권하지 않습니다. 관측 조건과 야간 출입·주차 가능 여부를 구분하세요. 별 가시성을 보장하지 않습니다. 출발 위치·시간·품질·이동 제한은 사용자가 지정한 값을 유지합니다. 숙박은 요청 시에만 조회합니다.',
@@ -93,7 +112,7 @@ export function createServer({ providers = createProviders(), clock = Date.now }
     }, async (args, extra) => {
       try {
         const value = await planning[name](args, extra.signal)
-        return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value }
+        return { content: [{ type: 'text', text: spec.formatAnswer?.(value) ?? JSON.stringify(value) }], structuredContent: value }
       } catch (error) {
         const timedOut = error?.name === 'TimeoutError' || extra.signal.aborted
         const value = { status: timedOut ? 'request_interrupted' : 'service_error',

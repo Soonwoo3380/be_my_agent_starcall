@@ -8,6 +8,8 @@ const mapPoint = (point, name) => `${label(name)},${point.lat},${point.lng}`
 export const kakaoMapLink = (point, name) => `https://map.kakao.com/link/map/${mapPoint(point, name)}`
 export const kakaoDriveLink = (origin, destination) =>
   `https://map.kakao.com/link/by/car/${mapPoint(origin, origin.name)}/${mapPoint(destination, destination.name)}`
+export const kakaoWalkLink = (origin, destination) =>
+  `https://map.kakao.com/link/by/walk/${mapPoint(origin, origin.name)}/${mapPoint(destination, destination.name)}`
 
 const configuredInt = (value, fallback) => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : fallback
 const nonnegative = value => Number.isFinite(value) && value >= 0

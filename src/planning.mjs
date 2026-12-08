@@ -6,6 +6,7 @@ import { haversineMeters } from '../core/discovery.ts'
 import { hourMs, source } from './providers.mjs'
 import { kakaoDriveLink, kakaoMapLink } from './kakao-maps.mjs'
 import { lightingSources } from './local-light.mjs'
+import { createObservationPlanner } from './plan-observation.mjs'
 
 const legacyReferenceThreshold = 90
 const operationTimeoutMs = 52_000
@@ -795,7 +796,8 @@ export function createPlanning({ providers, clock = Date.now }) {
   }
 
   return { evaluate_location: evaluateLocation, get_best_time: bestTime, find_stargazing_spots: findSpots,
-    compare_locations: compareLocations, find_nearest_stargazing_spot: findNearest, lookup_observation_amenities: lookupAmenities }
+    compare_locations: compareLocations, find_nearest_stargazing_spot: findNearest, lookup_observation_amenities: lookupAmenities,
+    plan_stargazing: createObservationPlanner({ providers, clock, parseInstant }) }
 }
 
 export function parseInstant(value) {

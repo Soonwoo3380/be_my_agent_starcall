@@ -77,6 +77,7 @@ function assertJourney({ answer, result }) {
   assert.ok(targets.additional.length <= 2)
   assert.match(answer, /출발.*차량 약 35분 18초.*합성 공원 주차장.*도보 약 1분 35초/)
   assert.match(answer, /\/link\/by\/car\/.*\/link\/by\/walk\//)
+  assert.match(answer, /24시간 개방 근거/)
   assert.match(answer, /조회 시점의 교통/)
   assert.ok(answer.includes(targets.primary.name) && answer.includes(targets.primary.direction))
   assert.ok(answer.includes(`${targets.primary.altitude_deg}°`))
@@ -87,6 +88,7 @@ test('same request, tonight is suitable and drive, walk and star appear in one a
   const output = await plan(client)
   assert.equal(output.result.status, 'observe_today')
   assert.equal(output.result.plan.observing_night, '2026-12-08')
+  assert.match(output.answer, /^\*\*12월 8일 \(화\) 오후 7:30/)
   assert.deepEqual(calls.resolve, ['대구광역시 북구 대학로 80'])
   assert.equal(calls.route, 1, 'one route estimate is reused across evaluated nights')
   assertJourney(output)
@@ -99,6 +101,7 @@ test('same request, tomorrow uses tomorrow weather, departure and target directi
   assert.equal(output.result.status, 'observe_later')
   assert.equal(output.result.plan.observing_night, '2026-12-09')
   assert.equal(output.result.plan.journey.departure_at.slice(0, 10), '2026-12-09')
+  assert.match(output.answer, /^\*\*12월 9일 \(수\) 오후 7:30/)
   assert.match(output.answer, /오늘 밤.*조건이 좋지 않습니다/)
   assertJourney(output)
   t.diagnostic(output.answer.replaceAll(/\]\([^)]+\)/g, ']').replaceAll('\n\n', ' / '))
@@ -111,7 +114,10 @@ test('same request, 92.5% cloud is insufficient even at a darker destination', a
   assert.equal(result.plan, undefined)
   assert.equal(result.search.incomplete, false)
   assert.equal(calls.route, 0)
-  assert.match(answer, /확인 범위.*탐색을 마쳤습니다/)
+  assert.match(answer, /구름·강수·시정 조건/)
+  assert.match(answer, /\*\*탐색 시간 범위\*\* 12월 8일 .*12월 11일/)
+  assert.match(answer, /\*\*탐색 조건\*\* 차량 주행 한도 60분 · 지도 탐색 직선 반경 60km/)
+  assert.match(answer, /\*\*확인 내역\*\* 예보 검토 지점 2곳 · 차량 경로 조회 시도 0건.*탐색을 마쳤습니다/)
   assert.doesNotMatch(answer, /카카오\.com|합성 관측 공원/)
   t.diagnostic(answer.replaceAll('\n\n', ' / '))
 })
@@ -129,9 +135,12 @@ test('clearer destination with unknown nighttime access is withheld and marked i
 
 test('too-long route is excluded, and no location yields a single question', async t => {
   const { client, calls } = await connect(t, { routeTime: 61 * 60 })
-  const { result } = await plan(client)
+  const { answer, result } = await plan(client, { ...request, search_radius_km: 25 })
   assert.equal(result.status, 'no_plan')
   assert.equal(calls.route, 1)
+  assert.match(answer, /\*\*탐색 조건\*\* 차량 주행 한도 60분 · 지도 탐색 직선 반경 25km/)
+  assert.match(answer, /\*\*확인 내역\*\* 예보 검토 지점 2곳 · 차량 경로 조회 시도 1건/)
+  assert.doesNotMatch(answer, /합성 관측 공원|길찾기/)
   const ask = await plan(client, {})
   assert.equal(ask.result.status, 'location_required')
   assert.equal(ask.answer, '별을 보고 싶은 동네나 가까운 역을 알려주세요.')
@@ -156,6 +165,13 @@ test('a requested exact observing time does not move to a later clearer night', 
   const later = await plan(client, { ...request, observe_at: '2026-12-09T20:55+09:00' })
   assert.equal(later.result.status, 'observe_later')
   assert.equal(later.result.plan.observe_at, '2026-12-09T20:55:00+09:00')
+})
+
+test('the MCP recommendation renders December 11 as Friday in Korean time', async t => {
+  const { client } = await connect(t, { originCloud: 10 })
+  const { answer, result } = await plan(client, { origin: '경북대', observe_at: '2026-12-11T12:30:00Z' })
+  assert.equal(result.plan.observe_at, '2026-12-11T21:30:00+09:00')
+  assert.match(answer, /^\*\*12월 11일 \(금\) 오후 9:30/)
 })
 
 test('today-first and best-available choose different nights from the same forecast', async t => {

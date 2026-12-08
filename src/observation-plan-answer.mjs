@@ -1,5 +1,6 @@
-const kst = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric',
-  hour: 'numeric', minute: '2-digit', hour12: true })
+const timeOptions = { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true }
+const kst = new Intl.DateTimeFormat('ko-KR', timeOptions)
+const kstWithWeekday = new Intl.DateTimeFormat('ko-KR', { ...timeOptions, weekday: 'short' })
 const when = value => kst.format(new Date(value))
 const text = value => String(value).replace(/[\r\n]+/g, ' ').replace(/[\\`*_\[\]<>]/g, '\\$&')
 function duration(seconds) {
@@ -18,12 +19,15 @@ const gapLabels = {
 
 function describeSearch(search) {
   const range = search.end_at ? `${when(search.start_at)}부터 ${when(search.end_at)}까지` : '현재와 요청 시간대를 비교했지만 확인할 예보 구간이 없습니다'
-  const area = search.radius_meters ? ` · 직선 반경 ${search.radius_meters / 1000}km, 차량 ${search.max_travel_minutes}분 이내` : ''
-  const places = search.examined_places ? ` · 예보 확인 지점 ${search.examined_places}곳` : ''
-  const routes = search.driving_routes_checked ? `, 차량 경로 조회 ${search.driving_routes_checked}건` : ''
+  const drivingSearch = search.max_travel_minutes !== undefined
+  const limits = drivingSearch
+    ? `**탐색 조건** 차량 주행 한도 ${search.max_travel_minutes}분 · 지도 탐색 직선 반경 ${search.radius_meters / 1000}km`
+    : null
+  const routes = drivingSearch ? ` · 차량 경로 조회 시도 ${search.driving_routes_checked}건` : ''
   const gaps = search.gaps.map(reason => gapLabels[reason]).filter(Boolean)
-  const coverage = search.incomplete ? `탐색 미완료${gaps.length ? ` (${gaps.join(', ')})` : ''}.` : '표시한 범위의 탐색을 마쳤습니다.'
-  return `**확인 범위** ${range}${area}${places}${routes}. ${coverage}`
+  const coverage = search.incomplete ? `탐색 미완료${gaps.length ? ` (${gaps.join(', ')})` : ''}.` : '설정한 조건에 따른 탐색을 마쳤습니다.'
+  return [`**탐색 시간 범위** ${range}`, limits,
+    `**확인 내역** 예보 검토 지점 ${search.examined_places}곳${routes}. ${coverage}`].filter(Boolean).join('\n\n')
 }
 
 export function formatObservationPlan(result) {
@@ -33,7 +37,8 @@ export function formatObservationPlan(result) {
       search ? describeSearch(search) : null].filter(Boolean).join('\n\n')
   }
   const { place, journey, conditions, sky_targets: targets } = plan
-  const lines = [`**${when(plan.observe_at)}, ${text(place.name)}에서 별을 보는 걸 추천해요.**`]
+  const observationTime = kstWithWeekday.format(new Date(plan.observe_at))
+  const lines = [`**${observationTime}, ${text(place.name)}에서 별을 보는 걸 추천해요.**`]
   if (result.tonight_reason) lines.push(result.tonight_reason)
   if (result.origin?.representative) lines.push(`출발 기준은 ${text(result.origin.name)}입니다.`)
   const cloud = conditions.cloud_cover_pct.toFixed(0)
@@ -52,6 +57,6 @@ export function formatObservationPlan(result) {
   const { primary, additional } = targets
   lines.push(`**먼저 볼 별** ${primary.name} · ${primary.direction} 하늘의 고도 약 ${primary.altitude_deg}°를 보세요.`)
   if (additional.length) lines.push(`**함께 볼 수 있는 대상** ${additional.map(item => `${item.name} (${item.direction} ${item.altitude_deg}°)`).join(', ')}.`)
-  if (search.incomplete) lines.push(describeSearch(search))
+  if (search.incomplete || search.max_travel_minutes !== undefined) lines.push(describeSearch(search))
   return lines.join('\n\n')
 }

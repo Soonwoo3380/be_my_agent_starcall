@@ -361,6 +361,9 @@ function noPlanReason(counts, search, canTravel) {
   if (search.gaps.includes('route_mode_unavailable')) return '이동 수단의 경로와 야간 접근을 확인할 수 없고, 현재 위치에서도 추천할 시간대를 찾지 못했습니다.'
   if (canTravel && search.access_rejected) return '별 보기 좋은 예보가 있는 후보도 있었지만, 야간 출입과 관측 지점까지의 경로를 확인하지 못했습니다.'
   if (search.incomplete) return '확인한 범위에서 관측을 권할 충분한 근거를 찾지 못했습니다. 일부 자료 또는 탐색이 미완료입니다.'
+  if (counts.poor_weather && !counts.suitable && !search.weather_qualified_places) {
+    return '확인한 예보에서 구름·강수·시정 조건을 함께 만족하는 관측 시간과 장소를 찾지 못했습니다.'
+  }
   if (!counts.poor_weather && !counts.suitable && !search.weather_qualified_places) return '확인한 범위에 천문학적 밤의 관측 구간이 없습니다.'
   return '확인한 예보와 이동 범위에서 관측 조건을 충족하는 시간과 장소를 찾지 못했습니다.'
 }

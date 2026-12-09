@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>별부름</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main class="page">
+    <header class="brand">
+      <span class="brand-icon" aria-hidden="true">✦</span>
+      <h1>별부름</h1>
+    </header>
+
+    <div class="layout">
+      <form class="request panel" id="observation-form">
+        <label for="prompt">어디에서 별을 보고 싶나요?</label>
+        <p id="prompt-hint">출발지와 차로 이동할 수 있는 시간을 알려주세요.</p>
+        <textarea id="prompt" aria-describedby="prompt-hint" name="prompt" rows="6" maxlength="2000" required>경북대 근처에서 별 보고 싶어. 차로 1시간까지 갈 수 있어. 오늘 어렵다면 언제 어디로 가면 좋을지, 가는 길과 도착해서 어떤 별을 볼 수 있는지 알려줘.</textarea>
+        <button id="run" type="submit"><span aria-hidden="true">✦</span> <span id="run-label">관측 계획 찾기</span></button>
+        <p class="form-status" id="progress" role="status"></p>
+      </form>
+
+      <section id="result" class="result" aria-label="관측 결과" aria-busy="false" aria-live="polite">
+        <div class="empty panel">
+          <span class="empty-icon" aria-hidden="true">✧</span>
+          <h2>관측 계획</h2>
+          <p>실행하면 관측할 시각과 장소, 찾을 별이 여기에 표시돼요.</p>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

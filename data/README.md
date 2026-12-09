@@ -48,3 +48,27 @@ python scripts/phase01c/build-annual.py average_masked.tif lit_mask.tif
 python scripts/phase01c/build-site-context.py south-korea-261201.osm.pbf
 python scripts/phase01c/build-walk.py south-korea-261201.osm.pbf data/kr-walk.sqlite
 ```
+
+## 전국 보행 타일
+
+`kr-walk-tiles/index.json`에는 [Geofabrik의 대한민국 OSM 추출본](https://download.geofabrik.de/asia/south-korea-261201.osm.pbf), 원본 체크섬, 지도 기준 시각, 추출 경계와 권역별 SQLite 파일 이름이 들어 있습니다. © OpenStreetMap contributors의 파생 데이터이며 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)을 따릅니다. 1도 권역 파일에서 요청 인근 0.01도 셀만 읽습니다. 전국 파일이 없는 환경에서는 기존 `kr-walk.sqlite`의 네 구역을 사용합니다.
+
+지도 기준 시각은 2026-12-02 05:58:13 KST입니다. 전국 추출본에는 25개 권역 파일에 채워진 셀 93,395개, 선별된 보행로·공용 도로 1,482,329개와 주차장 53,337개가 있습니다. 구축된 지도에 도로·주차장이 등록되어 있어도 야간 출입 및 현장 시야가 확인된 것으로 해석하지 않습니다.
+
+지도에 공개 보행로와 주차장이 연결된 후보만 검증합니다. 보행 양방향을 확인할 때 보행 일방통행, 방향별 보행 제한, 에스컬레이터, 출입 차단 노드 등을 추출 단계에서 제외합니다. 보행이 포함된 제한인지 모호한 OSM 방향 태그가 붙은 도로 94개는 권역 파일을 읽을 때 경로에서 제외합니다. 기존 소형 자료에서는 원본 태그를 재확인한 디아크 도로 3개에만 복귀 시간을 제공합니다. 걸어가고 돌아오는 시간은 지도 거리와 같은 보행 속도를 사용한 추정치입니다. OSM에 조건부 출입이나 별도 운영시간이 명시된 구간은 일반 보행 경로에 사용하지 않습니다. 지도 연결이 확인된 경우에도 관측 지점과 주차장을 그 시간에 이용할 수 있는 별도의 근거가 필요합니다. [OSM 보행 방향 태그 안내](https://wiki.openstreetmap.org/wiki/Key%3Aoneway%3Afoot)
+
+원본을 내려받아 `osmium==4.3.1` 설치 환경에서 다음 명령으로 재생성합니다. 코드가 원본 MD5를 검증한 뒤 새 출력 디렉터리를 만듭니다.
+
+```sh
+python tools/build-walk.py south-korea-261201.osm.pbf data/kr-walk-tiles
+```
+
+## 야간 이용과 시야 검증
+
+공개 운영 안내에 근거하는 방문 후보는 `published-night-routes.json`에 실제 관측 좌표, 이용할 주차장, 양방향 보행로의 OSM ID, 시설과 주차장 출처를 기록합니다. 새 후보의 `hours.site`, `hours.parking`, `hours.walk`에는 각각 `checked_date_kst`와 `always_open` 또는 `weekly`(요일 `sun`–`sat`)의 시간 구간을 넣습니다. 날짜별 `dates` 및 `holiday_dates`와 `holidays`로 공지된 휴무를 적용할 수 있습니다. 차량 진입과 출차에 별도 제한이 있는 곳은 `parking_entry`와 `parking_exit`도 기록합니다. 기존 디아크 자료는 `legacyAllHours` 표시로 그 자료에 명시된 개방 근거를 유지합니다.
+
+시야 자료는 실제 관측 좌표에 대한 `skyline.source_url`, `skyline.checked_date_kst`와 방위별 `sectors`의 `from_deg`, `to_deg`, `obstruction_deg`로 관리합니다. 천체 고도를 확인된 장애물의 고도와 비교할 수 있습니다. 계절별 수목, 현장 조명과 당일 통제는 별도 확인이 필요합니다. 지도 경로, 운영시간과 시야 자료는 서로 독립적인 근거입니다.
+
+2026-12-09 KST에 확인한 광나루한강공원은 공개 이용 안내에서 연중 24시간 개방, 시 공식 주차 안내에서 06:00–24:00으로 안내됩니다. 서울시 공개 좌표와 전국 OSM 스냅샷을 대조했을 때 제1주차장에서는 주차장 내부로 이어지는 보행망을 확보하지 못했고, 제2주차장은 내부 도착점에서 확인한 강변 지점 네 곳과의 연결을 검증하지 못했습니다. 등록 후보에는 추가하지 않았습니다. [공원 이용시간](https://english.visitkorea.or.kr/svc/contents/contentsView.do?vcontsId=80362) · [서울시 주차장 이용시간](https://hangang.seoul.go.kr/www/contents/745.do?mid=431) · [서울시 접근시설 좌표](https://data.seoul.go.kr/dataList/OA-23135/S/1/datasetView.do)
+
+2026-12-09 KST에 서울시의 율현공원 상시 개방 안내와 강남구도시관리공단의 밤고개로21길 공영주차장 전일 24시간 운영 안내를 확인했습니다. 공원 북쪽 잔디광장의 실제 위치는 공공 관광 안내로 확인할 수 있습니다. OSM의 [공영주차장 경계](https://www.openstreetmap.org/way/611926636)와 보행 자료의 도로를 대조한 결과 주차장 경계 안으로 이어진 차량 경로가 확인되지 않았습니다. 가장 가까운 포착 지점은 [주거 도로](https://www.openstreetmap.org/way/471748774) 위에 있고 주차장 대표 좌표와 약 39m 차이가 납니다. 차량 도착점과 보행 출발점의 연결을 확인할 수 없어 등록 후보에 넣지 않았습니다. [서울시 공원 개방 안내](https://parks.seoul.go.kr/story/news/detailView.do?bIdx=3270&key=2604070028) · [구 공영주차장 운영시간](https://park.gncity.or.kr/user/html/parkingLocation.html) · [주차장 위치 안내](https://mediahub.seoul.go.kr/archives/2015830) · [한국관광공사 공원 안내](https://access.visitkorea.or.kr/ms/detail.do?cotId=3cbc5cf0-ff8a-4290-ae9f-e03402b4e66c)

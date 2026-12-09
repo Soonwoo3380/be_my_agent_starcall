@@ -15,6 +15,7 @@ const gapLabels = {
   parking_shortlist: '주차 지점 조회 한도', driving_route_limit: '차량 경로 조회 한도', route_data_missing: '일부 차량 경로 조회 불가',
   candidate_data_missing: '일부 장소의 관측 자료 부족', night_access_unverified: '일부 후보의 야간 출입·보행 미확인',
   route_mode_unavailable: '요청한 이동 수단의 경로 확인 불가', search_deadline: '조회 시간 한도',
+  walk_coverage_missing: '일부 지역의 보행망 범위·자료 부족',
 }
 
 function describeSearch(search) {
@@ -23,10 +24,16 @@ function describeSearch(search) {
   const area = drivingSearch ? `차량 주행 한도 ${search.max_travel_minutes}분 · 지도 탐색 직선 반경 ${search.radius_meters / 1000}km` : null
   const limits = [area, search.exclude_origin ? '출발지 제외' : null].filter(Boolean).join(' · ')
   const routes = drivingSearch ? ` · 차량 경로 조회 시도 ${search.driving_routes_checked}건` : ''
+  const weatherQualified = Number.isFinite(search.weather_qualified_places) ?
+    ` · 기상 조건에 맞는 후보 ${search.weather_qualified_places}곳` : ''
+  const viable = Number.isFinite(search.round_trip_qualified_places) ?
+    ` · 주행 한도 통과 ${search.driving_limit_qualified_places}곳 · 왕복 접근 조건 통과 ${search.round_trip_qualified_places}곳` : ''
+  const forecastCoverage = search.forecast_checked_to && search.forecast_checked_to !== search.end_at ?
+    ` 확보한 예보 중 가장 늦은 시각은 ${when(search.forecast_checked_to)}이에요.` : ''
   const gaps = search.gaps.map(reason => gapLabels[reason]).filter(Boolean)
   const coverage = search.incomplete ? `탐색 미완료${gaps.length ? ` (${gaps.join(', ')})` : ''}.` : '설정한 조건에 따른 탐색을 마쳤습니다.'
   return [`**탐색 시간 범위** ${range}`, limits ? `**탐색 조건** ${limits}` : null,
-    `**확인 내역** 예보 검토 지점 ${search.examined_places}곳${routes}. ${coverage}`].filter(Boolean).join('\n\n')
+    `**확인 내역** 예보 검토 지점 ${search.examined_places}곳${weatherQualified}${routes}${viable}. ${coverage}${forecastCoverage}`].filter(Boolean).join('\n\n')
 }
 
 export function formatObservationPlan(result) {
@@ -42,10 +49,15 @@ export function formatObservationPlan(result) {
   if (result.tonight_reason) lines.push(result.tonight_reason)
   if (originLine) lines.push(originLine)
   const cloud = conditions.cloud_cover_pct.toFixed(0)
-  lines.push(`**관측 조건** 해당 시간 구름 약 ${cloud}%, 강수확률 ${conditions.precipitation_probability_pct.toFixed(0)}% 예보예요. 현장 시야는 확인되지 않았어요.`)
+  const sightline = targets.primary.sightline === 'above_documented_obstruction'
+    ? `추천 별은 [시야 자료](${targets.primary.sightline_source})에 기록된 장애물보다 높아요. 현장 관측은 미확인이에요.`
+    : '현장 시야는 확인되지 않았어요.'
+  lines.push(`**관측 조건** 해당 시간 구름 약 ${cloud}%, 강수확률 ${conditions.precipitation_probability_pct.toFixed(0)}% 예보예요. ${sightline}`)
+  if (plan.forecast_recheck_recommended) lines.push('먼 날짜의 예보이므로 출발 전에 구름과 강수 조건을 다시 확인해 주세요.')
   if (journey) {
     lines.push(`**가는 길** ${when(journey.departure_at)} 출발 · 차량 약 ${duration(journey.driving_seconds)} · ${text(journey.parking.name)}에 주차 · 도보 약 ${duration(journey.walking_seconds)} · ${when(journey.arrival_at)} 도착 예상.`)
     lines.push(`[차량 길찾기](${journey.maps.driving}) · [주차 위치](${journey.maps.parking}) · [카카오 도보 길찾기](${journey.maps.walking}) · [관측 지점](${journey.maps.observation})`)
+    if (journey.parking_return_at) lines.push(`**돌아오는 길** ${when(journey.observation_end_at)} 관측 종료 · 도보 약 ${duration(journey.return_walking_seconds)} · ${when(journey.parking_return_at)} 주차장 복귀 및 출차 가능 시간 추정. 대기 시간은 포함하지 않았어요. [귀가 차량 길찾기](${journey.maps.return_driving})`)
     lines.push('도보 시간은 연결을 확인한 지도 경로 기준이며, 카카오맵 길찾기는 경로를 다시 계산해요.')
     if (journey.night_access_basis === 'published_site_and_parking_with_mapped_walk') {
       lines.push(`공개 안내에서 [야외 야간 이용](${journey.night_access_sources.site})과 [주차장 개방](${journey.night_access_sources.parking})을, 지도에서 보행 연결을 확인했어요.`)
@@ -53,6 +65,14 @@ export function formatObservationPlan(result) {
       lines.push('지도 기록에서 주차장과 관측 지점까지의 보행로에 24시간 개방 근거를 확인했어요.')
     }
     if (journey.traffic_basis === 'current_at_lookup') lines.push('차량 예상 시간은 조회 시점의 교통 기준이에요.')
+  }
+  if (plan.travel_value) {
+    const { compared_place: near, extra_outbound_seconds: extra, improvements: gains } = plan.travel_value
+    const details = [gains.cloud_pct_points && `구름량 약 ${gains.cloud_pct_points}%p 감소`,
+      gains.rain_probability_points && `강수확률 약 ${gains.rain_probability_points}%p 감소`,
+      gains.less_moonlight && '달빛 영향 감소', gains.lower_regional_nightlight && '지역 위성 야간광이 낮음',
+      gains.documented_sightline && '추천 별 방향의 시야 자료 확보'].filter(Boolean).join(' · ')
+    lines.push(`**이동 비교** ${text(near)}보다 편도 약 ${duration(extra)} 더 걸려요. ${details}.`)
   }
   const { primary, additional } = targets
   lines.push(`**먼저 볼 별** ${primary.name} · ${primary.direction} 하늘의 고도 약 ${primary.altitude_deg}°를 보세요.`)

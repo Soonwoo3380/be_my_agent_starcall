@@ -13,6 +13,9 @@ AGENTS.md
 # 검증 자료와 로컬 실행기
 /test/*
 !/test/plan-stargazing.test.mjs
+!/test/observation-access.test.mjs
+!/test/observation-horizon.test.mjs
+!/test/observation-walk-coverage.test.mjs
 /scripts/
 /reports/
 /data/validation/

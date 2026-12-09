@@ -1,0 +1,237 @@
+const form = document.querySelector('#observation-form')
+const prompt = document.querySelector('#prompt')
+const run = document.querySelector('#run')
+const runLabel = document.querySelector('#run-label')
+const progress = document.querySelector('#progress')
+const result = document.querySelector('#result')
+
+const date = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'short' })
+const time = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit', hour12: true })
+const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 })
+const gapNames = {
+  requested_beyond_forecast: '일부 요청 시각이 예보 범위 밖', origin_data_missing: '출발지 예보 또는 야간광 자료 부족',
+  discovery_data_missing: '일부 지도 자료 부족', discovery_shortlist: '지도 후보 선별 범위 제한',
+  candidate_forecast_missing: '일부 장소의 예보 부족', destination_limit: '장소 조회 한도', parking_data_missing: '주차 자료 부족',
+  parking_shortlist: '주차 지점 조회 한도', driving_route_limit: '차량 경로 조회 한도', route_data_missing: '일부 차량 경로 조회 불가',
+  candidate_data_missing: '일부 장소의 관측 자료 부족', night_access_unverified: '일부 후보의 야간 출입·보행 미확인',
+  route_mode_unavailable: '요청한 이동 수단의 경로 확인 불가', search_deadline: '조회 시간 한도',
+  walk_coverage_missing: '일부 지역의 보행망 범위·자료 부족',
+}
+
+function element(tag, className, value) {
+  const el = document.createElement(tag)
+  if (className) el.className = className
+  if (value !== undefined) el.textContent = value
+  return el
+}
+
+function dateTime(value) {
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) ? `${date.format(parsed)} ${time.format(parsed)}` : ''
+}
+
+function duration(value) {
+  if (!Number.isFinite(value) || value < 0) return '자료 없음'
+  const seconds = Math.round(value)
+  const minutes = Math.floor(seconds / 60)
+  const remainder = seconds % 60
+  return remainder ? `${minutes}분 ${remainder}초` : `${minutes}분`
+}
+
+function mapLink(label, href) {
+  if (typeof href !== 'string' || !href.startsWith('https://')) return null
+  const link = element('a', 'map-link', `${label} ↗`)
+  link.href = href
+  link.target = '_blank'
+  link.rel = 'noopener noreferrer'
+  return link
+}
+
+function infoCard(title) {
+  const section = element('section', 'info-card panel')
+  section.append(element('h3', '', title))
+  return section
+}
+
+function renderWeather(conditions, window) {
+  const card = infoCard('관측 조건')
+  const metrics = element('dl', 'metrics')
+  const entries = [
+    ['구름량', conditions.cloud_cover_pct, '%'],
+    ['강수 확률', conditions.precipitation_probability_pct, '%'],
+    ['시정', Number.isFinite(conditions.visibility_meters) ? conditions.visibility_meters / 1000 : null, 'km'],
+  ]
+  for (const [label, value, unit] of entries) {
+    if (!Number.isFinite(value) || value < 0) continue
+    const group = element('div')
+    group.append(element('dt', '', label), element('dd', '', `${number.format(value)}${unit}`))
+    metrics.append(group)
+  }
+  if (metrics.children.length) card.append(metrics)
+  const start = Date.parse(window?.start_at)
+  const end = Date.parse(window?.end_at)
+  if (Number.isFinite(start) && end > start) {
+    const windowText = date.format(start) === date.format(end)
+      ? `${time.format(start)} ~ ${time.format(end)}` : `${dateTime(window.start_at)} ~ ${dateTime(window.end_at)}`
+    card.append(element('p', 'fine-print', `관측 시간대 ${windowText}`))
+  }
+  if (conditions.ground_visibility === 'unverified') card.append(element('p', 'fine-print', '예보 기준이며 현장 시야는 미확인이에요.'))
+  return card
+}
+
+function targetPosition(target) {
+  return [target.direction, Number.isFinite(target.altitude_deg) ? `고도 ${target.altitude_deg}°` : null].filter(Boolean).join(' · ')
+}
+
+function renderSky(targets) {
+  const card = infoCard('먼저 찾을 별')
+  card.append(element('p', 'target-name', targets.primary.name), element('p', 'target-position', targetPosition(targets.primary)))
+  if (targets.primary.sightline === 'above_documented_obstruction') {
+    const note = element('p', 'fine-print', '추천 별은 기록된 장애물보다 높아요.')
+    const source = mapLink('시야 자료', targets.primary.sightline_source)
+    if (source) note.append(' ', source)
+    card.append(note)
+  }
+  if (targets.additional?.length) {
+    const extras = element('ul', 'extra-targets')
+    for (const target of targets.additional) {
+      const item = element('li')
+      item.append(element('strong', '', target.name), element('span', '', targetPosition(target)))
+      extras.append(item)
+    }
+    card.append(extras)
+  }
+  return card
+}
+
+function renderJourney(journey, place) {
+  const card = infoCard('가는 길')
+  const steps = element('ol', 'steps')
+  const route = [
+    ['출발', dateTime(journey.departure_at), null, null],
+    ['차량 이동', duration(journey.driving_seconds), '차량 길찾기', journey.maps?.driving],
+    ['주차', journey.parking?.name, '주차 위치', journey.maps?.parking],
+    ['도보', duration(journey.walking_seconds), '도보 길찾기', journey.maps?.walking],
+    ['관측 지점', place.name, '지점 보기', journey.maps?.observation],
+  ]
+  if (journey.parking_return_at) route.push(
+    ['관측 종료', dateTime(journey.observation_end_at), null, null],
+    ['돌아오는 도보', duration(journey.return_walking_seconds), '복귀 도보 길찾기', journey.maps?.return_walking],
+    ['복귀·출차 예상', dateTime(journey.parking_return_at), '귀가 차량 길찾기', journey.maps?.return_driving],
+  )
+  for (const [label, value, linkText, href] of route) {
+    const step = element('li')
+    const info = element('div', 'step-info')
+    info.append(element('span', '', label), element('strong', '', value || '자료 없음'))
+    step.append(info)
+    const link = mapLink(linkText, href)
+    if (link) step.append(link)
+    steps.append(step)
+  }
+  card.append(steps)
+  if (journey.parking_return_at) card.append(element('p', 'fine-print', '복귀 예상에는 출차 대기 시간이 포함되지 않아요.'))
+  if (journey.traffic_basis === 'current_at_lookup') card.append(element('p', 'fine-print', '차량 시간은 조회 시점 교통 기준 추정치예요.'))
+  if (journey.night_access_basis === 'map_24_7_parking_and_walk') {
+    card.append(element('p', 'fine-print', '지도에서 주차장과 보행로의 24시간 개방 근거를 확인했어요.'))
+  }
+  if (journey.night_access_basis === 'published_site_and_parking_with_mapped_walk') {
+    const line = element('p', 'fine-print', '공개 안내의 야간 이용·주차장 개방과 지도 보행 연결을 확인했어요.')
+    const source = mapLink('야간 이용 근거', journey.night_access_sources?.site)
+    if (source) line.append(' ', source)
+    card.append(line)
+  }
+  return card
+}
+
+function renderSearch(search, expanded = false) {
+  const details = element('details', 'search panel')
+  details.open = expanded
+  const summary = element('summary', '', '탐색 내역')
+  if (search.incomplete) summary.append(element('span', 'incomplete', '탐색 미완료'))
+  details.append(summary)
+  const lines = element('dl', 'search-rows')
+  const start = dateTime(search.start_at)
+  const end = dateTime(search.end_at)
+  const rows = [
+    ['탐색 시간 범위', start && end ? `${start} ~ ${end}` : '확인할 수 있는 예보 구간 없음'],
+    ['차량 주행 한도', Number.isFinite(search.max_travel_minutes) ? `${search.max_travel_minutes}분` : null],
+    ['지도 탐색 직선 반경', Number.isFinite(search.radius_meters) ? `${number.format(search.radius_meters / 1000)}km` : null],
+    ['예보 검토 지점', Number.isFinite(search.examined_places) ? `${search.examined_places}곳` : null],
+    ['기상 조건에 맞는 후보', Number.isFinite(search.weather_qualified_places) ? `${search.weather_qualified_places}곳` : null],
+    ['차량 경로 조회 시도', Number.isFinite(search.max_travel_minutes) && Number.isFinite(search.driving_routes_checked) ? `${search.driving_routes_checked}건` : null],
+    ['왕복 접근 조건 통과', Number.isFinite(search.round_trip_qualified_places) ? `${search.round_trip_qualified_places}곳` : null],
+    ['확보한 예보의 마지막 시각', search.forecast_checked_to ? dateTime(search.forecast_checked_to) : null],
+  ]
+  for (const [label, value] of rows) {
+    if (value === null) continue
+    const row = element('div')
+    row.append(element('dt', '', label), element('dd', '', value))
+    lines.append(row)
+  }
+  details.append(lines)
+  const gaps = search.gaps?.map(gap => gapNames[gap]).filter(Boolean).join(' · ')
+  if (search.incomplete && gaps) details.append(element('p', 'fine-print', gaps))
+  return details
+}
+
+function showMessage(title, message, tone = '') {
+  const note = element('article', `notice panel ${tone}`)
+  note.append(element('h2', '', title), element('p', 'answer-text', message))
+  result.replaceChildren(note)
+}
+
+function showObservation({ observation, answer }) {
+  if (!observation) return showMessage('별부름 답변', answer)
+  const { status, reason, tonight_reason: tonightReason, plan, search } = observation
+  if (!plan?.place?.name || !dateTime(plan.observe_at)) {
+    const heading = status === 'no_plan' ? '관측 추천 보류' : '별부름 답변'
+    showMessage(heading, reason || answer || '관측 계획을 확인하지 못했어요.', status === 'no_plan' ? 'hold' : '')
+    if (search) result.append(renderSearch(search, true))
+    return
+  }
+
+  const hero = element('article', 'recommendation panel')
+  hero.append(element('p', 'plan-status', status === 'observe_today' ? '오늘 밤 관측 가능' : '다음 관측 기회'))
+  if (tonightReason) hero.append(element('p', 'reason', tonightReason))
+  hero.append(element('h2', 'observe-at', dateTime(plan.observe_at)), element('p', 'place', plan.place.name))
+  if (!plan.journey) hero.append(element('p', 'stay', '이 위치에서 관측 · 차량 이동 없음'))
+  if (plan.forecast_recheck_recommended) hero.append(element('p', 'reason', '먼 날짜의 예보예요. 출발 전에 구름과 강수 조건을 다시 확인해 주세요.'))
+  const cards = element('div', 'conditions-grid')
+  if (plan.conditions) cards.append(renderWeather(plan.conditions, plan.window))
+  if (plan.sky_targets?.primary?.name) cards.append(renderSky(plan.sky_targets))
+
+  result.replaceChildren(hero)
+  if (cards.children.length) result.append(cards)
+  if (plan.journey) result.append(renderJourney(plan.journey, plan.place))
+  if (search) result.append(renderSearch(search))
+}
+
+form.addEventListener('submit', async event => {
+  event.preventDefault()
+  const question = prompt.value.trim()
+  if (run.disabled) return
+  if (!question) {
+    progress.textContent = '질문을 입력해주세요.'
+    return
+  }
+  run.disabled = true
+  prompt.readOnly = true
+  runLabel.textContent = '관측 계획 찾는 중'
+  progress.textContent = '예보와 관측 조건을 확인하고 있어요.'
+  result.setAttribute('aria-busy', 'true')
+  showMessage('관측 조건 확인 중', '별부름이 보낸 답변을 기다리고 있어요.', 'waiting')
+  try {
+    const response = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: question }) })
+    const data = await response.json()
+    if (response.ok) showObservation(data)
+    else showMessage('실행하지 못했어요', data.error || '잠시 후 다시 실행해주세요.', 'hold')
+  } catch {
+    showMessage('연결하지 못했어요', '로컬 서버가 실행 중인지 확인하고 다시 시도해주세요.', 'hold')
+  } finally {
+    run.disabled = false
+    prompt.readOnly = false
+    runLabel.textContent = '관측 계획 찾기'
+    progress.textContent = ''
+    result.setAttribute('aria-busy', 'false')
+  }
+})

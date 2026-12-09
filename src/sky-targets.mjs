@@ -29,8 +29,22 @@ function separation(a, b) {
   return Math.acos(Math.max(-1, Math.min(1, cosine))) * 180 / Math.PI
 }
 
-export function skyTargets(point, instant) {
+function skylineSectors(skyline, instant) {
+  if (!skyline || typeof skyline.source_url !== 'string' || !skyline.source_url.startsWith('https://') ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(skyline.checked_date_kst) ||
+    !(Date.parse(`${skyline.checked_date_kst}T00:00+09:00`) <= instant)) return []
+  if (!Array.isArray(skyline.sectors)) return []
+  return skyline.sectors.filter(sector => {
+    if (!sector) return false
+    const { from_deg: from, to_deg: to, obstruction_deg: height } = sector
+    return Number.isFinite(from) && from >= 0 && from < 360 && Number.isFinite(to) && to >= 0 && to <= 360 &&
+      from !== to && Number.isFinite(height) && height >= 0 && height <= 90
+  })
+}
+
+export function skyTargets(point, instant, skyline) {
   const date = new Date(instant)
+  const sectors = skylineSectors(skyline, date.getTime())
   const observer = new Astronomy.Observer(point.lat, point.lng, 0)
   const horizon = eq => Astronomy.Horizon(date, observer, eq.ra, eq.dec, 'normal')
   const moon = horizon(Astronomy.Equator(Astronomy.Body.Moon, date, observer, true, true))
@@ -39,18 +53,23 @@ export function skyTargets(point, instant) {
   function add(name, magnitude, kind, horizontal) {
     const { altitude, azimuth } = horizontal
     if (altitude < 20 || magnitude > 1.5 || (moonBright && separation(horizontal, moon) < 20)) return null
+    const matching = sectors.filter(({ from_deg: from, to_deg: to }) =>
+      from < to ? from <= azimuth && azimuth < to : azimuth >= from || azimuth < to)
+    if (matching.some(sector => altitude <= sector.obstruction_deg)) return null
     const direction = altitude >= 85 ? '머리 위' : directions[Math.round(azimuth / 45) % 8]
     // A low star is usually harder to find even when its catalogue magnitude is brighter.
     const rank = magnitude + 0.8 * (1 / Math.sin(radians(altitude)) - 1)
     const target = { name, kind, direction, azimuth_deg: Math.round(azimuth) % 360,
-      altitude_deg: Math.round(altitude), magnitude: Math.round(magnitude * 100) / 100 }
+      altitude_deg: Math.round(altitude), magnitude: Math.round(magnitude * 100) / 100,
+      ...(matching.length ? { sightline: 'above_documented_obstruction', sightline_source: skyline.source_url,
+        sightline_checked_date_kst: skyline.checked_date_kst } : {}) }
     return { rank, target }
   }
   const visibleStars = stars.map(([name, ra, dec, magnitude]) => {
     const eqj = Astronomy.VectorFromSphere(new Astronomy.Spherical(dec, ra * 15, 1), date)
     const eq = Astronomy.EquatorFromVector(Astronomy.RotateVector(rotation, eqj))
     return add(name, magnitude, 'star', horizon(eq))
-  }).filter(Boolean).sort((a, b) => a.rank - b.rank)
+  }).filter(Boolean).sort((a, b) => Number(Boolean(b.target.sightline)) - Number(Boolean(a.target.sightline)) || a.rank - b.rank)
   if (!visibleStars.length) return null
   const extras = planets.map(([name, body]) => add(name, Astronomy.Illumination(body, date).mag, 'planet',
     horizon(Astronomy.Equator(body, date, observer, true, true)))).filter(Boolean)

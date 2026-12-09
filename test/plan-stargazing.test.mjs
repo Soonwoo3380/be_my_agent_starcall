@@ -4,10 +4,11 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createServer } from '../src/server.mjs'
 import { observationWalk } from '../src/observation-walk.mjs'
+import { skyTargets } from '../src/sky-targets.mjs'
 import publishedNightRoutes from '../data/published-night-routes.json' with { type: 'json' }
 
 const clock = () => Date.parse('2026-12-08T17:00:00+09:00')
-const hours = Array.from({ length: 96 }, (_, i) => new Date(Date.UTC(2026, 11, 8, i)).toISOString().slice(0, 16))
+const hours = Array.from({ length: 168 }, (_, i) => new Date(Date.UTC(2026, 11, 8, i)).toISOString().slice(0, 16))
 const origin = { name: '출발지', lat: 35.889, lng: 128.616 }
 const point = { name: '합성 관측 공원', lat: 35.790, lng: 128.510 }
 const parking = { name: '합성 공원 주차장', kind: 'parking', lat: 35.791, lng: 128.510,
@@ -20,18 +21,18 @@ const resolveSuseo = async () => suseo
 const endOfTonight = '2026-12-09T06:00'
 
 function fixture({ originCloud = 96, destinationCloud = () => 8, nightAccess = 'mapped_24_7',
-  routeTime = 35 * 60 + 18, mapAvailable = true, forecastRows = hours.length } = {}) {
+  routeTime = 35 * 60 + 18, mapAvailable = true, forecastRows = hours.length, originRadiance = 60 } = {}) {
   const calls = { resolve: [], route: 0, discover: 0 }
   function conditions(points) {
     return points.map(p => {
       const time = hours.slice(0, forecastRows)
-      const cloud = time.map(at => p.lat === origin.lat ? originCloud : destinationCloud(at))
+      const cloud = time.map(at => p.lat === origin.lat ? originCloud : destinationCloud(at, p))
       return { weather: { status: 'available', value: { time, cloud_cover: cloud,
         weather_code: cloud.map(v => v > 50 ? 3 : 0), precipitation: time.map(() => 0),
         precipitation_probability: time.map(() => 12), visibility: time.map(() => 20_000) } },
       air: { status: 'no_valid_data', value: null },
       nightlight: { status: 'available', value: { measuredAt: Date.UTC(2026, 10, 30), observations: 12,
-        neighborhoodSamples: 12, radiance: p.lat === origin.lat ? 60 : 8, localRadiance: 8,
+        neighborhoodSamples: 12, radiance: p.lat === origin.lat ? originRadiance : 8, localRadiance: 8,
         period: '2026년 11월', fallback: false } } }
     })
   }
@@ -43,7 +44,8 @@ function fixture({ originCloud = 96, destinationCloud = () => 8, nightAccess = '
     async route() { calls.route++; return { status: 'route_found', duration_seconds: routeTime, road_endpoint: parking,
       source: { valid_for_future_departure: false, retrieved_at: new Date(clock()).toISOString() } } },
     observationWalk() { return { status: 'mapped_connection', vehicle_parking_reached: true, night_access: nightAccess,
-      duration_seconds: 95, legs: { parking_to_observation: { terminal_is_pedestrian_path: true, off_mapped_vehicle_area: true } } } },
+      duration_seconds: 95, legs: { parking_to_observation: { terminal_is_pedestrian_path: true, off_mapped_vehicle_area: true,
+        return_direction_verified: true, return_duration_seconds: 95 } } } },
   } }
 }
 
@@ -76,6 +78,8 @@ function assertJourney({ answer, result }) {
   assert.equal(journey.traffic_basis, 'current_at_lookup')
   assert.equal(Date.parse(journey.arrival_at) - Date.parse(journey.departure_at), 2_213_000)
   assert.ok(Date.parse(journey.arrival_at) <= Date.parse(recommendation.observe_at))
+  assert.equal(Date.parse(journey.parking_return_at) - Date.parse(journey.observation_end_at), 95_000)
+  assert.equal(journey.parking_return_at, journey.parking_exit_at)
   assert.equal(targets.primary.kind, 'star')
   assert.ok(targets.primary.altitude_deg >= 20 && targets.primary.altitude_deg <= 90)
   assert.ok(targets.additional.length <= 2)
@@ -83,9 +87,88 @@ function assertJourney({ answer, result }) {
   assert.match(answer, /\/link\/by\/car\/.*\/link\/by\/walk\//)
   assert.match(answer, /24시간 개방 근거/)
   assert.match(answer, /조회 시점의 교통/)
+  assert.match(answer, /돌아오는 길.*귀가 차량 길찾기/)
   assert.ok(answer.includes(targets.primary.name) && answer.includes(targets.primary.direction))
   assert.ok(answer.includes(`${targets.primary.altitude_deg}°`))
 }
+
+test('missing regional walking data is reported before unnecessary route calls', async t => {
+  const { client, calls } = await connect(t, {}, { resolve: resolveSuseo,
+    observationWalkCoverage: () => ({ covered: false, reason: 'outside_walk_extract' }) })
+  const { answer, result } = await plan(client, awayFromSuseo)
+  assert.equal(result.status, 'no_plan')
+  assert.equal(result.search.incomplete, true)
+  assert.equal(result.search.walk_failures.outside_walk_extract, 1)
+  assert.equal(result.search.driving_routes_checked, 0)
+  assert.equal(calls.route, 0)
+  assert.match(answer, /보행망 범위나 자료가 부족/)
+  t.diagnostic(`수서역 출발 60분, 합성 보행망 결측 → ${answer.split('\n')[0]}`)
+})
+
+test('observing from a clear location is withheld if the parking exit closes before the return', async t => {
+  const allDay = { always_open: true, checked_date_kst: '2026-12-07' }
+  const stopBeforeReturn = { dates: { '2026-12-08': [['17:00', '20:00']] }, checked_date_kst: '2026-12-07' }
+  const site = { name: point.name, observationCoordinates: point, parking, pedestrianWayIds: [10],
+    sources: { site: 'https://example.org/site', parking: 'https://example.org/parking' },
+    hours: { site: allDay, parking: allDay, walk: allDay, parking_exit: stopBeforeReturn } }
+  const { client } = await connect(t, {}, { resolve: resolveSuseo, nightAccessCandidates: () => [site],
+    observationWalk: () => ({ status: 'mapped_connection', vehicle_parking_reached: true,
+      night_access: 'mapped_24_7', duration_seconds: 95, legs: { parking_to_observation: {
+        osm_way_ids: [10], terminal_is_pedestrian_path: true, off_mapped_vehicle_area: true,
+        return_direction_verified: true, return_duration_seconds: 95 } } }) })
+  const { result, answer } = await plan(client, { ...awayFromSuseo, observe_from: '2026-12-08T19:00+09:00', observe_until: '2026-12-08T20:00+09:00' })
+  assert.equal(result.status, 'no_plan')
+  assert.equal(result.search.driving_limit_qualified_places, 1)
+  assert.equal(result.search.round_trip_qualified_places, 0)
+  assert.equal(result.search.closed_round_trip_places, 1)
+  assert.equal(result.search.incomplete, false)
+  assert.match(answer, /출차 가능 시간이 끝났습니다/)
+  t.diagnostic(`합성 주차장 출차 마감 20:00 → ${answer.split('\n')[0]}`)
+})
+
+test('within the weather comparison band, prefer the nearer trip and explain a material farther option', async t => {
+  const near = { name: '합성 근거리', lat: 35.857, lng: 128.598 }
+  const lot = { ...parking, name: '근거리 주차장', lat: near.lat + .001, lng: near.lng }
+  let nearCloud = 10
+  const { client } = await connect(t, { destinationCloud: (_, p) => p.lat === near.lat ? nearCloud : 8 }, {
+    resolve: resolveSuseo,
+    async space() { return { grid: [near, point].map(p => ({ name: p.name, observationCoordinates: p })), boundaryAvailable: true, mapAvailable: true } },
+    async amenities(p) { return { parking: { status: 'looked_up', places: [p.lat === near.lat ? lot : parking] } } },
+    async route(_, p) { return { status: 'route_found', duration_seconds: (p.lat === lot.lat ? 20 : 50) * 60, road_endpoint: p } },
+  })
+  const args = { ...awayFromSuseo, observe_at: '2026-12-08T19:30+09:00' }
+  const close = await plan(client, args)
+  assert.equal(close.result.plan.place.name, near.name)
+  assert.equal(close.result.plan.journey.driving_seconds, 20 * 60)
+  nearCloud = 35
+  const farther = await plan(client, args)
+  assert.equal(farther.result.plan.place.name, point.name)
+  assert.equal(farther.result.plan.travel_value.extra_outbound_seconds, 30 * 60)
+  assert.equal(farther.result.plan.travel_value.improvements.cloud_pct_points, 27)
+  assert.match(farther.answer, /이동 비교.*편도 약 30분.*구름량 약 27%p 감소/)
+  t.diagnostic('같은 수서역 60분 입력: 구름 10% 대 8% → 20분, 구름 35% 대 8% → 50분 및 이동 근거')
+})
+
+test('an allowed origin competes as a zero-travel option at a future observation time', async t => {
+  const { client } = await connect(t, { originCloud: 10, originRadiance: 8 }, { resolve: resolveSuseo })
+  const { result } = await plan(client, { ...suseoRequest, timing_preference: 'best_available',
+    observe_at: '2026-12-09T19:30+09:00' })
+  assert.equal(result.status, 'observe_later')
+  assert.equal(result.plan.place.name, '수서역')
+  assert.equal(result.plan.journey, undefined)
+})
+
+test('recorded skyline obstruction replaces a blocked star while absent evidence stays unverified', () => {
+  const time = Date.parse('2026-12-08T19:30+09:00')
+  const first = skyTargets(point, time).primary
+  assert.equal(first.sightline, undefined)
+  const blocked = { from_deg: (first.azimuth_deg + 350) % 360, to_deg: (first.azimuth_deg + 10) % 360, obstruction_deg: 90 }
+  const verified = skyTargets(point, time, { checked_date_kst: '2026-12-08', source_url: 'https://example.org/synthetic',
+    sectors: [blocked, { from_deg: 0, to_deg: 360, obstruction_deg: 10 }] })
+  assert.notEqual(verified.primary.name, first.name)
+  assert.equal(verified.primary.sightline, 'above_documented_obstruction')
+  assert.equal(verified.additional.some(target => target.name === first.name), false)
+})
 
 test('an explicit destination excludes both the origin alias and a point mapped back to the origin', async t => {
   const samePoint = { ...origin, name: '수서역 역사' }
@@ -196,9 +279,9 @@ test('same request, 92.5% cloud is insufficient even at a darker destination', a
   assert.equal(result.search.incomplete, false)
   assert.equal(calls.route, 0)
   assert.match(answer, /구름·강수·시정 조건/)
-  assert.match(answer, /\*\*탐색 시간 범위\*\* 12월 8일 .*12월 11일/)
+  assert.match(answer, /\*\*탐색 시간 범위\*\* 12월 8일 .*12월 14일/)
   assert.match(answer, /\*\*탐색 조건\*\* 차량 주행 한도 60분 · 지도 탐색 직선 반경 60km/)
-  assert.match(answer, /\*\*확인 내역\*\* 예보 검토 지점 2곳 · 차량 경로 조회 시도 0건.*탐색을 마쳤습니다/)
+  assert.match(answer, /\*\*확인 내역\*\* 예보 검토 지점 2곳 · 기상 조건에 맞는 후보 0곳 · 차량 경로 조회 시도 0건.*탐색을 마쳤습니다/)
   assert.doesNotMatch(answer, /카카오\.com|합성 관측 공원/)
   t.diagnostic(answer.replaceAll('\n\n', ' / '))
 })
@@ -220,7 +303,7 @@ test('too-long route is excluded, and no location yields a single question', asy
   assert.equal(result.status, 'no_plan')
   assert.equal(calls.route, 1)
   assert.match(answer, /\*\*탐색 조건\*\* 차량 주행 한도 60분 · 지도 탐색 직선 반경 25km/)
-  assert.match(answer, /\*\*확인 내역\*\* 예보 검토 지점 2곳 · 차량 경로 조회 시도 1건/)
+  assert.match(answer, /\*\*확인 내역\*\* 예보 검토 지점 2곳 · 기상 조건에 맞는 후보 1곳 · 차량 경로 조회 시도 1건/)
   assert.doesNotMatch(answer, /합성 관측 공원|길찾기/)
   const ask = await plan(client, {})
   assert.equal(ask.result.status, 'location_required')
@@ -267,7 +350,7 @@ test('an explicitly requested time beyond the returned forecast is reported as i
     observe_until: '2026-12-12T22:00+09:00' })
   assert.equal(result.status, 'no_plan')
   assert.equal(result.search.incomplete, true)
-  assert.match(answer, /예보 범위 밖/)
+  assert.match(answer, /출발지 예보.*부족/)
 })
 
 test('published night access still requires the real map to connect the recorded parking and outdoor path', async t => {

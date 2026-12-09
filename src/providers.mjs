@@ -1,4 +1,4 @@
-import {observationWalk, nearbyWalkObservation} from './observation-walk.mjs'
+import {observationWalk, nearbyWalkObservation, observationWalkCoverage} from './observation-walk.mjs'
 import {regionalData,nearbyFacilityAccess} from './regional-data.mjs'
 import {forecastPlanLifetimeMs} from '../core/observation-window.ts'
 import { localLighting } from './local-light.mjs'
@@ -10,13 +10,13 @@ import { observingFacilities } from '../core/observing-facilities.ts'
 import { readLandBoundary, readLodging, readSnapshot } from './osm-snapshot.mjs'
 import { observingNaturalSpots } from '../core/observing-natural-spots.ts'
 import publishedNightRoutes from '../data/published-night-routes.json' with { type: 'json' }
+import { baseForecastDays, extendedForecastDays, weatherFields } from './observation-horizon.mjs'
 
-export const weatherFields = {
-  cloud_cover: '%', weather_code: 'wmo code', precipitation_probability: '%',
-  precipitation: 'mm', visibility: 'm',
-}
+export { weatherFields }
 export const airFields = { pm2_5: 'μg/m³', pm10: 'μg/m³' }
 export const hourMs = 3_600_000
+// Korea uses the CAMS global composition product, whose forecast is five days.
+const globalAirForecastDays = 5
 const immutableSources = {
   weather: { provider: 'Open-Meteo Forecast', data_type: 'forecast', url: 'https://open-meteo.com/en/docs' },
   air: { provider: 'Open-Meteo/CAMS', data_type: 'forecast', url: 'https://open-meteo.com/en/docs/air-quality-api' },
@@ -31,11 +31,11 @@ export function source(key, details = {}) {
   return { ...immutableSources[key], ...details }
 }
 
-async function forecast(points, provider, fields, signal) {
+async function forecast(points, provider, fields, signal, forecastDays) {
   const url = providerUrl(provider)
   url.search = new URLSearchParams({
     latitude: points.map(p => p.lat).join(','), longitude: points.map(p => p.lng).join(','),
-    hourly: Object.keys(fields).join(','), timezone: 'Asia/Seoul', forecast_days: '4',
+    hourly: Object.keys(fields).join(','), timezone: 'Asia/Seoul', forecast_days: String(forecastDays),
   }).toString()
   const data = locationResponses(await requestJson(url, { signal }, 10_000), points.length)
   return data.map(item => {
@@ -113,16 +113,20 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
   // Cache successful provider batches for the same short lifetime as an observing plan.
   // Aborted requests and missing hourly rows are never shared across callers.
   const forecastCache = new Map()
-  async function forecasts(points, signal) {
+  async function forecasts(points, signal, { forecastDays = baseForecastDays } = {}) {
+    if (forecastDays !== baseForecastDays && forecastDays !== extendedForecastDays) {
+      throw new RangeError('관측 예보 기간은 4일 또는 7일이어야 합니다.')
+    }
     const now = clock()
     const day = new Date(now + 9 * hourMs).toISOString().slice(0, 10)
-    const key = day + ':' + points.map(p => p.lat + ',' + p.lng).join(';')
+    const key = `${day}:${forecastDays}:` + points.map(p => p.lat + ',' + p.lng).join(';')
     signal.throwIfAborted()
     const cached = forecastCache.get(key)
     if (cached && now >= cached.at && now - cached.at < forecastPlanLifetimeMs) return cached.rows
+    const airDays = Math.min(forecastDays, globalAirForecastDays)
     const settled = await Promise.allSettled([
-      forecast(points, providers.weather, weatherFields, signal),
-      forecast(points, providers.air, airFields, signal),
+      forecast(points, providers.weather, weatherFields, signal, forecastDays),
+      forecast(points, providers.air, airFields, signal, airDays),
     ])
     signal.throwIfAborted()
     const at = clock(), retrievedAt = new Date(at).toISOString()
@@ -131,17 +135,17 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
       return [k === 0 ? 'weather' : 'air', { value: value ?? null, retrievedAt: result.status === 'fulfilled' ? retrievedAt : null,
         status: value ? 'available' : result.status === 'rejected' ? 'provider_unavailable' : 'no_valid_data' }]
     })))
-    if (rows.every(row => row.weather.value && row.air.value)) {
+    if (rows.every(row => row.weather.value?.time.length === forecastDays * 24 && row.air.value?.time.length === airDays * 24)) {
       forecastCache.set(key, { at, rows })
       while (forecastCache.size > 64) forecastCache.delete(forecastCache.keys().next().value)
     }
     return rows
   }
 
-  async function conditions(points, signal, screenedLights) {
+  async function conditions(points, signal, screenedLights, forecastOptions) {
     if (!points.length) return []
     const [rows, regional, lights] = await Promise.all([
-      forecasts(points, signal), regionalData(points, clock()),
+      forecasts(points, signal, forecastOptions), regionalData(points, clock()),
       screenedLights ?? loadNightlights(points, signal).then(values => values.map(value => ({
         value, status: value ? 'available' : 'no_valid_data' }))).catch(() => points.map(() => ({ value: null, status: 'provider_unavailable' }))),
     ])
@@ -188,7 +192,8 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
   }
 
   return {
-    resolve, conditions, forecasts, regionalData, route, space, amenities, localLighting, observationWalk, nearbyWalkObservation,
+    resolve, conditions, forecasts, regionalData, route, space, amenities, localLighting,
+    observationWalk, nearbyWalkObservation, observationWalkCoverage,
     nightAccessCandidates(origin, radius, at) {
       return publishedNightRoutes.filter(site => at >= Date.parse(`${site.checkedDateKst}T00:00:00+09:00`) &&
         haversineMeters(origin, site.observationCoordinates) <= radius)

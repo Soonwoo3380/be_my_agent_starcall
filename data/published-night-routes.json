@@ -15,6 +15,7 @@
       "site": "https://blog.naver.com/daegu_news/223149659042",
       "parking": "https://www.alioplus.go.kr/facilities/facltDetail.do?facltSeq=5872&typ=region"
     },
-    "checkedDateKst": "2026-12-08"
+    "checkedDateKst": "2026-12-08",
+    "legacyAllHours": true
   }
 ]

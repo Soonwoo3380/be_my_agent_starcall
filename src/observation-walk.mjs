@@ -1,5 +1,7 @@
 // Offline, bounded, pedestrian shortest paths. An unmapped snap never fills a missing leg.
 import { DatabaseSync } from 'node:sqlite'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 
@@ -8,6 +10,9 @@ const metersPerDegree = 111195
 const alignmentMeters = 1
 const maxSearchRadius = 500
 const file = fileURLToPath(new URL('../data/kr-walk.sqlite', import.meta.url))
+const regionalDirectory = new URL('../data/kr-walk-tiles/', import.meta.url)
+const legacyWalkSha256 = '529c05106cfd6e368e647923499454b8c7832d5e5343e8bc35bf064b1b7c4084'
+const verifiedLegacyFootWays = new Set([299783686,609395873,609528228])
 let dataset
 const tiles = new Map()
 const graphs = new Map()
@@ -15,9 +20,57 @@ const graphs = new Map()
 function open() {
   if (dataset) return dataset
   try {
+    const metadata = JSON.parse(readFileSync(new URL('index.json', regionalDirectory), 'utf8'))
+    if (metadata.tile_degrees !== 0.01 || metadata.tiles_per_region !== 100 ||
+        !Array.isArray(metadata.areas) || !metadata.regions || !Number.isFinite(Date.parse(metadata.osm_base)) ||
+        !Array.isArray(metadata.uncertain_direction_ways) || !metadata.uncertain_direction_ways.every(Number.isSafeInteger)) {
+      throw new Error('Invalid regional walk index')
+    }
+    const regions = new Map()
+    function loadRegion(key) {
+      const region = metadata.regions[key]
+      if (!region) return undefined
+      const loaded = regions.get(key)
+      if (loaded) return loaded
+      if (region !== `${key.replace(',', '_')}.sqlite`) throw new Error('Invalid regional walk tile')
+      const db = new DatabaseSync(fileURLToPath(new URL(region, regionalDirectory)), { readOnly: true })
+      try {
+        const get = db.prepare('SELECT payload FROM tiles WHERE x=? AND y=?')
+        if (regions.size >= 8) {
+          const oldest = regions.keys().next().value
+          regions.get(oldest).db.close()
+          regions.delete(oldest)
+        }
+        const entry = {db,get}
+        regions.set(key,entry)
+        return entry
+      } catch (error) {
+        db.close()
+        regions.delete(key)
+        throw error
+      }
+    }
+    function checkCoverage(point) {
+      for (const [x,y] of tileKeys([point],maxSearchRadius+alignmentMeters)) {
+        read(x,y)
+      }
+    }
+    function read(x, y) {
+      const region = loadRegion(`${Math.floor(x/100)},${Math.floor(y/100)}`)
+      return region?.get.get(x,y)
+    }
+    const uncertainDirection = new Set(metadata.uncertain_direction_ways)
+    dataset = { metadata, read, checkCoverage, uncertainDirection,
+      verifyDirections:() => metadata.bidirectional_foot === true }
+    return dataset
+  } catch { /* The packaged local extract also supports smaller deployments. */ }
+  try {
     const db = new DatabaseSync(file, { readOnly: true })
     const metadata = JSON.parse(db.prepare('SELECT json FROM metadata').get().json)
-    dataset = { metadata, get: db.prepare('SELECT payload FROM tiles WHERE x=? AND y=?'), db }
+    const get = db.prepare('SELECT payload FROM tiles WHERE x=? AND y=?')
+    const knownLegacy = createHash('sha256').update(readFileSync(file)).digest('hex') === legacyWalkSha256
+    dataset = { metadata, read:(x,y) => get.get(x,y),
+      verifyDirections:ways => knownLegacy && ways.every(way => verifiedLegacyFootWays.has(way)) }
     return dataset
   } catch { return null }
 }
@@ -49,6 +102,14 @@ function unavailable(meta, at, points) {
   if (!points.every(p => meta.areas.some(area => insideBounds(p, area)))) return 'outside_walk_extract'
   return null
 }
+
+export function observationWalkCoverage(point, at) {
+  const data = open()
+  const reason = unavailable(data?.metadata,at,[point])
+  if (reason) return { covered:false, reason }
+  try { data.checkCoverage?.(point) } catch { return { covered:false, reason:'walk_dataset_unavailable' } }
+  return { covered:true, reason:null }
+}
 function tileKeys(points, padding) {
   const latPad = padding / metersPerDegree
   const lngPad = latPad / Math.cos(points[0].lat*Math.PI/180)
@@ -62,7 +123,7 @@ function tileKeys(points, padding) {
 }
 function tileRows(x,y) {
   return cached(tiles,x+','+y,48,() => {
-    const row = dataset.get.get(x,y)
+    const row = dataset.read(x,y)
     return row ? JSON.parse(gunzipSync(row.payload)) : []
   })
 }
@@ -78,6 +139,7 @@ function graph(points,padding) {
       for (const row of tileRows(x,y)) {
         if (row[0] === 'p') { parking.set(row[1],row); continue }
         const [,way,highway,opening,lines,service,bridge,layer,footway,crossing] = row
+        if (dataset.uncertainDirection?.has(way)) continue
         for (const line of lines) {
           for (let i=1;i<line.length;i++) {
             const a = vertex(line[i-1]), b = vertex(line[i])
@@ -123,10 +185,11 @@ export function nearbyWalkObservation({point,radiusMeters=maxSearchRadius,at,nig
   const data = open()
   if (unavailable(data?.metadata,at,[point]) || !Number.isFinite(radiusMeters) ||
       radiusMeters < 0 || radiusMeters > maxSearchRadius) return null
-  const g=graph([point],radiusMeters+alignmentMeters)
+  let g
+  try { g=graph([point],radiusMeters+alignmentMeters) } catch { return null }
   const candidates=[]
   for(const edge of g.edges) {
-    if(!candidateEdge(edge) || nightAccessRequired && edge.opening !== '24/7') continue
+    if(!candidateEdge(edge) || !allowsMappedHours(edge) || nightAccessRequired && edge.opening !== '24/7') continue
     const projection=project(point,edge)
     if(projection.gap>radiusMeters) continue
     const midpoint={lat:(edge.a.lat+edge.b.lat)/2,lng:(edge.a.lng+edge.b.lng)/2}
@@ -231,6 +294,7 @@ function shortest(g,start,end) {
       }
     }
     for (const {to,edge} of g.adjacent.get(id) ?? []) {
+      if (!allowsMappedHours(edge)) continue
       const next=cost+edge.length
       if (next >= (dist.get(to) ?? Infinity)) continue
       dist.set(to,next); previous.set(to,{id,edge}); push(heap,{id:to,cost:next})
@@ -239,8 +303,13 @@ function shortest(g,start,end) {
   return best
 }
 
+function allowsMappedHours(edge) {
+  return !edge.opening || edge.opening === '24/7'
+}
+
 export function observationWalk({roadEndpoint,parking,observation,at}) {
-  const meta = open()?.metadata
+  const data = open()
+  const meta = data?.metadata
   const result = {status:'unverified',reason:null,duration_seconds:null,modeled_distance_meters:null,
     night_access:'unverified',field_safety:'unverified',vehicle_parking_reached:false,
     legs:{ road_to_parking:{status:'unverified'}, parking_to_observation:{status:'unverified'} },
@@ -255,7 +324,8 @@ export function observationWalk({roadEndpoint,parking,observation,at}) {
   if (distance(roadEndpoint,parking)>1500 || distance(parking,observation)>1500) return stop('outside_local_walk_search')
   const id=/^https:\/\/www\.openstreetmap\.org\/(node\/\d+|way\/\d+)\/?$/.exec(parking.url ?? parking.osmUrl ?? '')?.[1]
   if (!id) return stop('mapped_parking_identity_missing')
-  const g=graph([roadEndpoint,parking,observation],350)
+  let g
+  try { g=graph([roadEndpoint,parking,observation],350) } catch { return stop('walk_dataset_unavailable') }
   const lot=g.parking.get(id)
   if (!lot) return stop('parking_geometry_missing')
   const tags=lot[2]
@@ -268,7 +338,8 @@ export function observationWalk({roadEndpoint,parking,observation,at}) {
   result.status='partial_connection'
   Object.assign(result.legs.road_to_parking,{status:'road_endpoint_in_mapped_parking',duration_seconds:0,
     basis:id.startsWith('node/')?'coincident_registered_parking_point':'inside_registered_surface_parking_footprint'})
-  const start=closest(roadEndpoint,g.edges,ground), end=closest(observation,g.edges,ground,true)
+  const start=closest(roadEndpoint,g.edges,edge => ground(edge) && allowsMappedHours(edge))
+  const end=closest(observation,g.edges,edge => ground(edge) && allowsMappedHours(edge),true)
   result.legs.parking_to_observation={status:'unverified',road_endpoint_alignment_meters:start?Number(start.gap.toFixed(2)):null,
     observation_alignment_meters:end?Number(end.gap.toFixed(2)):null}
   if (!start || start.gap>alignmentMeters) return stop('parking_to_network_gap')
@@ -279,7 +350,8 @@ export function observationWalk({roadEndpoint,parking,observation,at}) {
   const seconds=Math.ceil(path.distance/(5/3.6))
   result.legs.parking_to_observation={...result.legs.parking_to_observation,status:'mapped_path',
     osm_way_ids:ways,terminal_highway:end.edge.highway,terminal_is_pedestrian_path:candidateEdge(end.edge),off_mapped_vehicle_area:offMappedVehicleArea(observation,g),highways:[...new Set(path.ways.map(w=>w.highway))],distance_meters:Math.round(path.distance),
-    duration_seconds:seconds,foot_start:start.mapped,foot_end:end.mapped}
+    duration_seconds:seconds,foot_start:start.mapped,foot_end:end.mapped,
+    ...(data.verifyDirections(ways) && { return_direction_verified:true,return_duration_seconds:seconds })}
   return {...result,status:'mapped_connection',reason:'road_endpoint_in_parking_with_aligned_connected_walk_network',
     duration_seconds:seconds,modeled_distance_meters:Math.round(path.distance),
     night_access:tags.opening_hours==='24/7' && path.ways.every(w=>w.opening==='24/7')?'mapped_24_7':'unverified'}

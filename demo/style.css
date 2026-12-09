@@ -45,6 +45,10 @@ textarea {
 }
 
 button { font: inherit; cursor: pointer; }
+.location-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.location-button { border: 1px solid var(--border); border-radius: 8px; padding: 6px 11px; background: transparent; color: var(--accent); font-size: 14px; }
+.location-button:hover:not(:disabled) { border-color: var(--accent); }
+.location-button:disabled { color: var(--muted); cursor: wait; }
 #run {
   width: 100%;
   display: inline-flex;

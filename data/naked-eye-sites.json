@@ -1,0 +1,28 @@
+[
+  {
+    "name": "영양 반딧불이천문대 앞마당 보행 지점",
+    "observationCoordinates": { "lat": 36.8303578, "lng": 129.2698774 },
+    "map_source": "https://www.openstreetmap.org/way/1272355353",
+    "map_as_of": "2026-12-02T05:58:13+09:00",
+    "measurement": {
+      "kind": "ground_sqm",
+      "value": 21.49,
+      "unit": "mag/arcsec²",
+      "observed_on": "2015-02-19",
+      "position": { "lat": 36.83008333, "lng": 129.26961111 },
+      "applicable_offset_m": 39,
+      "site_correlation_source": "https://www.ecotour.go.kr/front/board/area/detail/1197",
+      "source": "https://darksky.org/app/uploads/2015/10/Yeongyang_IDSP_application.pdf#page=47",
+      "scope": "천문대 조사 지점의 맑은 밤 측정값. 앞마당 보행 지점에서 약 39m 떨어져 있음",
+      "position_note": "원문 0.1초각 표기. 설치 오차 및 보행 지점 당일 실측 미확인"
+    },
+    "site": {
+      "open_sky": true,
+      "direct_lighting": "low_documented",
+      "checked_on": "2026-12-09",
+      "document_published_on": "2025-12-30",
+      "source": "https://www.ecotour.go.kr/front/board/area/detail/1197",
+      "scope": "공식 안내에 야간 맨눈 관측 장소로 소개된 천문대 마당과 인공조명을 줄여 관리하는 공원"
+    }
+  }
+]

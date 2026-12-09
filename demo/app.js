@@ -4,6 +4,13 @@ const run = document.querySelector('#run')
 const runLabel = document.querySelector('#run-label')
 const progress = document.querySelector('#progress')
 const result = document.querySelector('#result')
+const locate = document.querySelector('#locate')
+const clearLocation = document.querySelector('#clear-location')
+const locationStatus = document.querySelector('#location-status')
+
+let currentLocation
+let pendingLocation = false
+let locationRequest = 0
 
 const date = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'short' })
 const time = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit', hour12: true })
@@ -16,6 +23,7 @@ const gapNames = {
   candidate_data_missing: '일부 장소의 관측 자료 부족', night_access_unverified: '일부 후보의 야간 출입·보행 미확인',
   route_mode_unavailable: '요청한 이동 수단의 경로 확인 불가', search_deadline: '조회 시간 한도',
   walk_coverage_missing: '일부 지역의 보행망 범위·자료 부족',
+  naked_eye_evidence_missing: '일부 후보의 하늘 밝기·현장 시야 근거 부족',
 }
 
 function element(tag, className, value) {
@@ -104,8 +112,20 @@ function renderSky(targets) {
   return card
 }
 
+function renderDarkSky(sky) {
+  const card = infoCard('별이 많이 보일 만한 이유')
+  const { measurement, site } = sky
+  const labels = { ground_sqm: '지상 SQM', naked_eye_limit: '맨눈 한계등급', modelled_zenith_mpsas: '모델 하늘 밝기' }
+  card.append(element('p', 'target-position', `${labels[measurement.kind]} ${measurement.value} ${measurement.unit ?? ''}`.trim()),
+    element('p', 'fine-print', `${measurement.observed_on} 기록 · 관측 시간대에는 달이 지평선 아래예요.`))
+  for (const link of [mapLink('하늘 밝기 자료', measurement.source), mapLink('시야·조명 자료', site.source)].filter(Boolean)) {
+    card.append(' ', link)
+  }
+  return card
+}
+
 function renderJourney(journey, place) {
-  const card = infoCard('가는 길')
+  const card = infoCard(journey.reference_only ? '가는 길 · 차량 기준 참고' : '가는 길')
   const steps = element('ol', 'steps')
   const route = [
     ['출발', dateTime(journey.departure_at), null, null],
@@ -158,6 +178,7 @@ function renderSearch(search, expanded = false) {
     ['지도 탐색 직선 반경', Number.isFinite(search.radius_meters) ? `${number.format(search.radius_meters / 1000)}km` : null],
     ['예보 검토 지점', Number.isFinite(search.examined_places) ? `${search.examined_places}곳` : null],
     ['기상 조건에 맞는 후보', Number.isFinite(search.weather_qualified_places) ? `${search.weather_qualified_places}곳` : null],
+    ['어두움과 시야의 근거', search.sky_evidence ? `${search.sky_evidence.documented_dark_open_sky ?? 0}곳` : null],
     ['차량 경로 조회 시도', Number.isFinite(search.radius_meters) && Number.isFinite(search.driving_routes_checked) ? `${search.driving_routes_checked}건` : null],
     ['왕복 접근 조건 통과', Number.isFinite(search.round_trip_qualified_places) ? `${search.round_trip_qualified_places}곳` : null],
     ['확보한 예보의 마지막 시각', search.forecast_checked_to ? dateTime(search.forecast_checked_to) : null],
@@ -171,6 +192,7 @@ function renderSearch(search, expanded = false) {
   details.append(lines)
   const gaps = search.gaps?.map(gap => gapNames[gap]).filter(Boolean).join(' · ')
   if (search.incomplete && gaps) details.append(element('p', 'fine-print', gaps))
+  if (search.reused_base_weather) details.append(element('p', 'fine-print', '확장 조회에서 빠진 예보 일부는 앞서 확인한 4일 자료를 사용했어요.'))
   return details
 }
 
@@ -197,19 +219,64 @@ function showObservation({ observation, answer }) {
   if (!plan.journey) hero.append(element('p', 'stay', '이 위치에서 관측 · 차량 이동 없음'))
   if (plan.forecast_recheck_recommended) hero.append(element('p', 'reason', '먼 날짜의 예보예요. 출발 전에 구름과 강수 조건을 다시 확인해 주세요.'))
   const cards = element('div', 'conditions-grid')
+  if (plan.sky_quality) cards.append(renderDarkSky(plan.sky_quality))
   if (plan.conditions) cards.append(renderWeather(plan.conditions, plan.window))
-  if (plan.sky_targets?.primary?.name) cards.append(renderSky(plan.sky_targets))
+  if (plan.sky_targets?.primary?.name && !plan.sky_quality) cards.append(renderSky(plan.sky_targets))
 
   result.replaceChildren(hero)
   if (cards.children.length) result.append(cards)
   if (plan.journey) result.append(renderJourney(plan.journey, plan.place))
+  if (plan.sky_quality && plan.sky_targets?.primary?.name) {
+    const details = element('details', 'search panel')
+    details.append(element('summary', '', '찾아볼 별과 행성'), renderSky(plan.sky_targets))
+    result.append(details)
+  }
   if (search) result.append(renderSearch(search))
 }
+
+function finishLocation(location, message) {
+  currentLocation = location
+  pendingLocation = false
+  locate.disabled = false
+  clearLocation.hidden = !location
+  locationStatus.textContent = message
+}
+
+locate.addEventListener('click', () => {
+  const geolocation = navigator.geolocation
+  if (!geolocation) {
+    finishLocation(undefined, '이 환경에서 위치를 가져올 수 없어요. 동네나 가까운 역을 직접 적어주세요.')
+    return
+  }
+  const request = ++locationRequest
+  pendingLocation = true
+  locate.disabled = true
+  clearLocation.hidden = false
+  locationStatus.textContent = '현재 위치 확인 중'
+  geolocation.getCurrentPosition(({ coords }) => {
+    if (request !== locationRequest) return
+    finishLocation({ lat: coords.latitude, lng: coords.longitude }, '현재 위치 사용 중')
+    if (!prompt.value.trim() || prompt.value === prompt.defaultValue) prompt.value = '내 위치에서 별 볼 수 있는 곳 찾아줘.'
+  }, error => {
+    if (request !== locationRequest) return
+    const message = error.code === 1 ? '위치 권한이 거부됐어요.' : error.code === 3 ? '위치 확인 시간이 지났어요.' : '위치를 가져오지 못했어요.'
+    finishLocation(undefined, `${message} 동네나 가까운 역을 직접 적어주세요.`)
+  }, { timeout: 10_000, maximumAge: 0 })
+})
+
+clearLocation.addEventListener('click', () => {
+  locationRequest++
+  finishLocation(undefined, '현재 위치 사용을 해제했어요.')
+})
 
 form.addEventListener('submit', async event => {
   event.preventDefault()
   const question = prompt.value.trim()
   if (run.disabled) return
+  if (pendingLocation) {
+    progress.textContent = '현재 위치를 확인하고 있어요.'
+    return
+  }
   if (!question) {
     progress.textContent = '질문을 입력해주세요.'
     return
@@ -221,7 +288,8 @@ form.addEventListener('submit', async event => {
   result.setAttribute('aria-busy', 'true')
   showMessage('관측 조건 확인 중', '별부름이 보낸 답변을 기다리고 있어요.', 'waiting')
   try {
-    const response = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: question }) })
+    const response = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: question, location: currentLocation }) })
     const data = await response.json()
     if (response.ok) showObservation(data)
     else showMessage('실행하지 못했어요', data.error || '잠시 후 다시 실행해주세요.', 'hold')

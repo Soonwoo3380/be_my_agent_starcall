@@ -10,6 +10,7 @@ import { observingFacilities } from '../core/observing-facilities.ts'
 import { readLandBoundary, readLodging, readSnapshot } from './osm-snapshot.mjs'
 import { observingNaturalSpots } from '../core/observing-natural-spots.ts'
 import publishedNightRoutes from '../data/published-night-routes.json' with { type: 'json' }
+import nakedEyeSites from '../data/naked-eye-sites.json' with { type: 'json' }
 import { baseForecastDays, extendedForecastDays, weatherFields } from './observation-horizon.mjs'
 
 export { weatherFields }
@@ -194,6 +195,13 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
   return {
     resolve, conditions, forecasts, regionalData, route, space, amenities, localLighting,
     observationWalk, nearbyWalkObservation, observationWalkCoverage,
+    nakedEyeCandidates(origin, radius) {
+      return nakedEyeSites.filter(site => haversineMeters(origin, site.observationCoordinates) <= radius)
+    },
+    nakedEyeEvidence(point) {
+      return nakedEyeSites.find(({ observationCoordinates: site }) =>
+        site.lat.toFixed(6) === point.lat.toFixed(6) && site.lng.toFixed(6) === point.lng.toFixed(6))
+    },
     nightAccessCandidates(origin, radius, at) {
       return publishedNightRoutes.filter(site => at >= Date.parse(`${site.checkedDateKst}T00:00:00+09:00`) &&
         haversineMeters(origin, site.observationCoordinates) <= radius)

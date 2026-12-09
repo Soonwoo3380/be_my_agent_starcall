@@ -16,6 +16,8 @@ AGENTS.md
 !/test/observation-access.test.mjs
 !/test/observation-horizon.test.mjs
 !/test/observation-walk-coverage.test.mjs
+!/test/naked-eye-planning.test.mjs
+!/test/demo-location.test.mjs
 /scripts/
 /reports/
 /data/validation/

@@ -72,3 +72,15 @@ python tools/build-walk.py south-korea-261201.osm.pbf data/kr-walk-tiles
 2026-12-09 KST에 확인한 광나루한강공원은 공개 이용 안내에서 연중 24시간 개방, 시 공식 주차 안내에서 06:00–24:00으로 안내됩니다. 서울시 공개 좌표와 전국 OSM 스냅샷을 대조했을 때 제1주차장에서는 주차장 내부로 이어지는 보행망을 확보하지 못했고, 제2주차장은 내부 도착점에서 확인한 강변 지점 네 곳과의 연결을 검증하지 못했습니다. 등록 후보에는 추가하지 않았습니다. [공원 이용시간](https://english.visitkorea.or.kr/svc/contents/contentsView.do?vcontsId=80362) · [서울시 주차장 이용시간](https://hangang.seoul.go.kr/www/contents/745.do?mid=431) · [서울시 접근시설 좌표](https://data.seoul.go.kr/dataList/OA-23135/S/1/datasetView.do)
 
 2026-12-09 KST에 서울시의 율현공원 상시 개방 안내와 강남구도시관리공단의 밤고개로21길 공영주차장 전일 24시간 운영 안내를 확인했습니다. 공원 북쪽 잔디광장의 실제 위치는 공공 관광 안내로 확인할 수 있습니다. OSM의 [공영주차장 경계](https://www.openstreetmap.org/way/611926636)와 보행 자료의 도로를 대조한 결과 주차장 경계 안으로 이어진 차량 경로가 확인되지 않았습니다. 가장 가까운 포착 지점은 [주거 도로](https://www.openstreetmap.org/way/471748774) 위에 있고 주차장 대표 좌표와 약 39m 차이가 납니다. 차량 도착점과 보행 출발점의 연결을 확인할 수 없어 등록 후보에 넣지 않았습니다. [서울시 공원 개방 안내](https://parks.seoul.go.kr/story/news/detailView.do?bIdx=3270&key=2604070028) · [구 공영주차장 운영시간](https://park.gncity.or.kr/user/html/parkingLocation.html) · [주차장 위치 안내](https://mediahub.seoul.go.kr/archives/2015830) · [한국관광공사 공원 안내](https://access.visitkorea.or.kr/ms/detail.do?cotId=3cbc5cf0-ff8a-4290-ae9f-e03402b4e66c)
+
+## 맨눈으로 별이 많은 하늘의 근거
+
+`naked-eye-sites.json`의 적용 범위는 기록한 야외 관측 좌표입니다. `measurement`에 지상 SQM, 맨눈 한계등급, 또는 검증 자료와 불확실성이 있는 천정 밝기 모델의 값과 단위, 관측·모델 시점, 출처와 적용 범위를 기록합니다. `site`에는 열린 시야와 직접광에 대한 별도의 자료를 기록합니다. 공개 자료의 위치·시야·운영 근거는 다른 좌표로 이동시켜 사용하지 않습니다. 차량 도착점, 주차, 보행 및 야간 출입은 기존 접근 검증으로 판단합니다.
+
+초기 추천은 DarkSky International의 기준을 참고해 SQM 21.2 mag/arcsec² 이상 또는 맨눈 한계등급 +6을 뒷받침하는 근거를 요구합니다. 모델 자료에는 불확실성을 적용한 하한을 비교합니다. 이 기준은 초기 추천에 필요한 보수적인 근거이며 지점의 당일 맨눈 가시성을 보장하지 않습니다. 달빛을 제어한 현장 조사 기준을 참고해 달이 지평선 아래인 천문학적 밤을 찾습니다. 이동 전 실제 예보를 다시 확인할 수 있도록 날짜와 검토 범위를 제공합니다. [DarkSky 하늘 품질 기준](https://darksky.org/what-we-do/international-dark-sky-places/apply/0/) · [현장 조사 방법](https://darksky.org/resources/guides-and-how-tos/how-to-conduct-a-night-sky-quality-survey/0/) · [천문박명 정의](https://aa.usno.navy.mil/faq/RST_defs)
+
+초기 등록은 영양 반딧불이천문대 앞마당 한 곳입니다. 지정 신청서의 맑은 밤 SQM 기록, 앞마당의 맨눈 관측과 조명 관리에 대한 기후에너지환경부 안내, OSM 앞마당 보행로를 연결했습니다. SQM의 조사 좌표는 보행 지점에서 약 39m 떨어져 있고, 당일 또는 보행 지점 자체의 실측값은 없습니다. 주변 지도 주차장 두 곳은 대표 좌표를 차량 도착점으로 가정한 오프라인 검사에서 한 곳은 경계 밖, 다른 한 곳은 보행망까지 5.4m 공백이었습니다. 실제 도착점과 야간 출차 시간이 확인되어야 방문을 권할 수 있습니다. [영양 지정 신청서](https://darksky.org/app/uploads/2015/10/Yeongyang_IDSP_application.pdf#page=47) · [영양 앞마당 안내](https://www.ecotour.go.kr/front/board/area/detail/1197) · [OSM 보행로](https://www.openstreetmap.org/way/1272355353)
+
+기존 VIIRS는 같은 연도·단위로 비교할 수 있는 지역 광해 자료로 선별 순서에 활용합니다. 지상 값이나 볼 수 있는 별 수는 추정하지 않습니다. 전국에서 재사용·배포할 수 있는 천정 하늘 밝기 모델 자료는 아직 적용하지 않았습니다. [VIIRS 자료 명세](https://eogdata.mines.edu/products/vnl/index.html)
+
+2026-12-09 KST에 Globe at Night의 2015~2025년 공개 CSV를 확인했습니다. 경북대 대구캠퍼스 반경 약 80km에 해당하는 124건 중 맨눈 한계등급 +6 이상은 2건이었습니다. 두 기록 모두 구름이 있었고, 해당 지점의 열린 시야와 야간 왕복 접근을 함께 확인할 자료가 부족해 추천 근거로 등록하지 않았습니다. [NSF NOIRLab Globe at Night 공개 관측 자료](https://globeatnight.org/maps-data/)

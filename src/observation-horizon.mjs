@@ -41,3 +41,29 @@ export function usableWeatherCoverage(row) {
   })
   return start <= end ? { start, end } : null
 }
+
+// Reuse only missing samples from the same request's 4-day lookup. A finite
+// value in the 7-day refresh always wins, including explicit adverse weather.
+export function restoreBaseWeather(refreshed, earlier) {
+  const base = earlier?.weather?.value
+  if (!base?.time?.length) return refreshed
+  const extended = refreshed?.weather?.value
+  const time = [...new Set([...base.time, ...(extended?.time ?? [])])].sort()
+  const indices = rows => new Map(rows?.time?.map((at, i) => [at, i]))
+  const baseIndex = indices(base)
+  const extendedIndex = indices(extended)
+  let restored = false
+  const value = { ...extended, time }
+  for (const field of requiredWeather) {
+    value[field] = time.map(at => {
+      const latest = extended?.[field]?.[extendedIndex.get(at)]
+      if (Number.isFinite(latest)) return latest
+      const cached = base[field]?.[baseIndex.get(at)]
+      if (Number.isFinite(cached)) { restored = true; return cached }
+      return null
+    })
+  }
+  if (!restored) return refreshed
+  return { ...refreshed, weather: { ...(refreshed?.weather ?? earlier.weather), status: 'available', value,
+    reused_base_weather: true, base_retrieved_at: earlier.weather.retrievedAt ?? null } }
+}

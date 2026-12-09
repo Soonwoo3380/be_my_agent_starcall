@@ -16,6 +16,7 @@ const gapLabels = {
   candidate_data_missing: '일부 장소의 관측 자료 부족', night_access_unverified: '일부 후보의 야간 출입·보행 미확인',
   route_mode_unavailable: '요청한 이동 수단의 경로 확인 불가', search_deadline: '조회 시간 한도',
   walk_coverage_missing: '일부 지역의 보행망 범위·자료 부족',
+  naked_eye_evidence_missing: '일부 후보의 하늘 밝기·현장 시야 근거 부족',
 }
 
 function describeSearch(search) {
@@ -30,12 +31,28 @@ function describeSearch(search) {
   const driveQualified = Number.isFinite(search.driving_limit_qualified_places) ?
     ` · 주행 한도 통과 ${search.driving_limit_qualified_places}곳` : ''
   const viable = Number.isFinite(search.round_trip_qualified_places) ? ` · 왕복 접근 조건 통과 ${search.round_trip_qualified_places}곳` : ''
-  const forecastCoverage = search.forecast_checked_to && search.forecast_checked_to !== search.end_at ?
-    ` 확보한 예보 중 가장 늦은 시각은 ${when(search.forecast_checked_to)}이에요.` : ''
+  const dark = search.sky_evidence ? ` · 어두움과 시야의 근거 ${search.sky_evidence.documented_dark_open_sky ?? 0}곳` : ''
+  let forecastCoverage = ''
+  if (search.forecast_checked_to && (search.sky_evidence || search.forecast_checked_to !== search.end_at)) {
+    forecastCoverage = ` 확보한 예보 중 가장 늦은 시각은 ${when(search.forecast_checked_to)}이에요.`
+  } else if (search.sky_evidence && !search.forecast_checked_to) {
+    forecastCoverage = search.examined_places === 0 && !search.sky_evidence.documented_dark_open_sky
+      ? ' 어두움과 열린 시야의 근거를 갖춘 후보가 없어 예보를 조회하지 않았어요.'
+      : ' 이 범위에서 비교에 사용할 예보는 확보하지 못했어요.'
+  }
   const gaps = search.gaps.map(reason => gapLabels[reason]).filter(Boolean)
   const coverage = search.incomplete ? `탐색 미완료${gaps.length ? ` (${gaps.join(', ')})` : ''}.` : '설정한 조건에 따른 탐색을 마쳤습니다.'
+  const restored = search.reused_base_weather ? ' 확장 조회에서 빠진 일부 값은 같은 요청의 4일 예보로 확인했어요.' : ''
   return [`**탐색 시간 범위** ${range}`, limits ? `**탐색 조건** ${limits}` : null,
-    `**확인 내역** 예보 검토 지점 ${search.examined_places}곳${weatherQualified}${routes}${driveQualified}${viable}. ${coverage}${forecastCoverage}`].filter(Boolean).join('\n\n')
+    `**확인 내역** 예보 검토 지점 ${search.examined_places}곳${dark}${weatherQualified}${routes}${driveQualified}${viable}. ${coverage}${forecastCoverage}${restored}`].filter(Boolean).join('\n\n')
+}
+
+function describeNakedEyeSky(sky, conditions, window) {
+  const { measurement, site } = sky
+  const metric = { ground_sqm: `지상 SQM ${measurement.value} mag/arcsec²`, naked_eye_limit: `맨눈 한계등급 ${measurement.value}`,
+    modelled_zenith_mpsas: `모델 추정 하늘 밝기 ${measurement.value} mag/arcsec²` }[measurement.kind]
+  return `**별이 많이 보일 만한 이유** [${metric}](${measurement.source}) (${text(measurement.observed_on)})와 [현장 시야·조명 자료](${site.source})가 있어요. ` +
+    `구름은 관측 시간대에 최대 약 ${conditions.max_cloud_cover_pct.toFixed(0)}% 예보예요. ${when(window.start_at)}~${when(window.end_at)}에는 달이 지평선 아래예요.`
 }
 
 export function formatObservationPlan(result) {
@@ -45,22 +62,24 @@ export function formatObservationPlan(result) {
   if (!plan) {
     return [result.reason, originLine, search ? describeSearch(search) : null].filter(Boolean).join('\n\n')
   }
-  const { place, journey, conditions, sky_targets: targets } = plan
+  const { place, journey, conditions, sky_targets: targets, sky_quality: sky } = plan
   const observationTime = kstWithWeekday.format(new Date(plan.observe_at))
   const lines = [`**${observationTime}, ${text(place.name)}에서 별을 보는 걸 추천해요.**`]
-  if (journey && search.travel_search === 'nearby') {
+  if (journey && !sky && search.travel_search === 'nearby') {
     lines.push(`확인한 관측 후보 중 가장 가깝고, 차로 약 ${duration(journey.driving_seconds)} 걸려요.${plan.nearby_reason ? ` ${plan.nearby_reason}` : ''}`)
   }
   if (result.tonight_reason) lines.push(result.tonight_reason)
+  if (sky) lines.push(describeNakedEyeSky(sky, conditions, plan.window))
   if (originLine) lines.push(originLine)
   const cloud = conditions.cloud_cover_pct.toFixed(0)
-  const sightline = targets.primary.sightline === 'above_documented_obstruction'
+  const sightline = targets?.primary?.sightline === 'above_documented_obstruction'
     ? `추천 별은 [시야 자료](${targets.primary.sightline_source})에 기록된 장애물보다 높아요. 현장 관측은 미확인이에요.`
     : '현장 시야는 확인되지 않았어요.'
-  lines.push(`**관측 조건** 해당 시간 구름 약 ${cloud}%, 강수확률 ${conditions.precipitation_probability_pct.toFixed(0)}% 예보예요. ${sightline}`)
+  if (!sky) lines.push(`**관측 조건** 해당 시간 구름 약 ${cloud}%, 강수확률 ${conditions.precipitation_probability_pct.toFixed(0)}% 예보예요. ${sightline}`)
+  if (sky?.onsite_access_source) lines.push(`[현장 야간 이용 근거](${sky.onsite_access_source})`)
   if (plan.forecast_recheck_recommended) lines.push('먼 날짜의 예보이므로 출발 전에 구름과 강수 조건을 다시 확인해 주세요.')
   if (journey) {
-    lines.push(`**가는 길** ${when(journey.departure_at)} 출발 · 차량 약 ${duration(journey.driving_seconds)} · ${text(journey.parking.name)}에 주차 · 도보 약 ${duration(journey.walking_seconds)} · ${when(journey.arrival_at)} 도착 예상.`)
+    lines.push(`**가는 길${journey.reference_only ? ' · 차량 기준 참고' : ''}** ${when(journey.departure_at)} 출발 · 차량 약 ${duration(journey.driving_seconds)} · ${text(journey.parking.name)}에 주차 · 도보 약 ${duration(journey.walking_seconds)} · ${when(journey.arrival_at)} 도착 예상.`)
     lines.push(`[차량 길찾기](${journey.maps.driving}) · [주차 위치](${journey.maps.parking}) · [카카오 도보 길찾기](${journey.maps.walking}) · [관측 지점](${journey.maps.observation})`)
     if (journey.parking_return_at) lines.push(`**돌아오는 길** ${when(journey.observation_end_at)} 관측 종료 · 도보 약 ${duration(journey.return_walking_seconds)} · ${when(journey.parking_return_at)} 주차장 복귀 및 출차 가능 시간 추정. 대기 시간은 포함하지 않았어요. [귀가 차량 길찾기](${journey.maps.return_driving})`)
     lines.push('도보 시간은 연결을 확인한 지도 경로 기준이며, 카카오맵 길찾기는 경로를 다시 계산해요.')
@@ -79,9 +98,9 @@ export function formatObservationPlan(result) {
       gains.documented_sightline && '추천 별 방향의 시야 자료 확보'].filter(Boolean).join(' · ')
     lines.push(`**이동 비교** ${text(near)}보다 편도 약 ${duration(extra)} 더 걸려요. ${details}.`)
   }
-  const { primary, additional } = targets
-  lines.push(`**먼저 볼 별** ${primary.name} · ${primary.direction} 하늘의 고도 약 ${primary.altitude_deg}°를 보세요.`)
-  if (additional.length) lines.push(`**함께 볼 수 있는 대상** ${additional.map(item => `${item.name} (${item.direction} ${item.altitude_deg}°)`).join(', ')}.`)
+  const { primary, additional } = targets ?? {}
+  if (primary) lines.push(`**먼저 볼 별** ${primary.name} · ${primary.direction} 하늘의 고도 약 ${primary.altitude_deg}°를 보세요.`)
+  if (additional?.length) lines.push(`**함께 볼 수 있는 대상** ${additional.map(item => `${item.name} (${item.direction} ${item.altitude_deg}°)`).join(', ')}.`)
   if (search.incomplete || Number.isFinite(search.radius_meters)) lines.push(describeSearch(search))
   return lines.join('\n\n')
 }

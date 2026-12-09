@@ -37,9 +37,13 @@ async function readPrompt(request) {
     if (bytes > 12_000) throw new Error('Request too large')
     chunks.push(chunk)
   }
-  const { prompt } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  const { prompt, location } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2_000) throw new Error('Invalid prompt')
-  return prompt.trim()
+  if (location === undefined) return prompt.trim()
+  if (!Number.isFinite(location?.lat) || !Number.isFinite(location?.lng) ||
+    Math.abs(location.lat) > 90 || Math.abs(location.lng) > 180) throw new TypeError('Invalid location')
+  const coordinates = JSON.stringify({ lat: location.lat, lng: location.lng, label: '현재 위치' })
+  return `[시연 페이지 위치 정보]\n${coordinates}\n\n[사용자 질문]\n${prompt.trim()}`
 }
 
 export function createDemoServer({ apiKey = process.env.AGENTBUILDER_API_KEY, fetchAgent = fetch } = {}) {
@@ -75,8 +79,10 @@ export function createDemoServer({ apiKey = process.env.AGENTBUILDER_API_KEY, fe
     let prompt
     try {
       prompt = await readPrompt(request)
-    } catch {
-      return json(response, 400, { error: '질문을 1~2,000자로 입력해주세요.' })
+    } catch (error) {
+      return json(response, 400, { error: error instanceof TypeError && error.message === 'Invalid location'
+        ? '위치를 확인하지 못했어요. 위치를 다시 가져오거나 출발지를 직접 입력해주세요.'
+        : '질문을 1~2,000자로 입력해주세요.' })
     }
     if (!key) return json(response, 503, { error: '터미널에서 빌더 API 키를 설정한 뒤 로컬 서버를 다시 시작해주세요.' })
 

@@ -23,10 +23,10 @@ const outputBase = {
 const toolSpecs = {
   plan_stargazing: {
     title: '별 관측 계획 한 번에 찾기',
-    description: '“별 보고 싶어”, “오늘 어렵다면 다음 관측 날짜·위치·경로·볼거리” 등 일반 관측 계획은 이 도구를 한 번 호출하세요. 오늘 좋은 곳을 우선하고, 오늘 어려우면 예보 범위에서 좋은 때를 찾습니다. 차로 1시간은 travel_mode=car, max_travel_minutes=60입니다. “수서역을 중심으로 차로 갈 수 있는 곳에서 찾아줘”처럼 이동할 목적지를 요청하면 origin은 출발지로 전달하고 exclude_origin=true로 설정하세요. 이동 가능 범위만 말하거나 출발지 관측도 괜찮다고 하면 exclude_origin을 생략하세요. 다른 목적지를 요청하지 않았고 위치만 주어지면 그 자리에서 확인하세요. 이동 수단과 한도는 추정하지 마세요. tool content의 한국어 계획을 전달하고 장소·시각·경로·볼거리를 꾸며내지 마세요.',
+    description: '“별 보고 싶어”, “오늘 어렵다면 다음 관측 날짜·위치·경로·볼거리” 등 관측 계획은 이 도구를 한 번 호출하세요. 차로 갈 장소를 요청하면 travel_mode=car입니다. “차로 1시간까지”처럼 한도를 주면 max_travel_minutes=60을 전달하세요. 한도를 생략하거나 “시간 제한 없어”라고 하면 max_travel_minutes를 생략하고 바로 호출하세요. 도구가 가까운 범위부터 탐색합니다. “경북대를 중심으로 차로 갈 곳을 찾아줘”처럼 다른 목적지를 요청하면 origin은 출발지로 쓰고 exclude_origin=true로 설정하세요. 출발지 관측도 괜찮으면 exclude_origin을 생략하세요. 위치만 주어지면 그 자리에서 확인하세요. 도구의 한국어 결론과 관측·이동 근거를 보존하세요.',
     input: z.strictObject({ origin: location.optional(),
       travel_mode: z.enum(['car', 'walk', 'bicycle', 'transit']).optional(),
-      max_travel_minutes: z.number().int().min(1).max(180).optional().describe('차량 이동은 주행 시간 한도, 주차 후 도보는 별도'),
+      max_travel_minutes: z.number().int().min(1).max(180).optional().describe('사용자가 지정한 편도 주행 한도, 주차 후 도보는 별도. 차량 한도가 없으면 생략해 가까운 범위부터 탐색'),
       exclude_origin: z.boolean().optional().describe('출발지와 다른 관측 목적지를 요청했을 때 true. 기본 false로 출발지도 후보에 포함합니다.'),
       search_radius_km: z.number().positive().max(80).optional().describe('직선 탐색 반경. 이동 한도는 별도로 적용합니다.'),
       depart_at: instant.optional().describe('사용자가 출발 시각을 정한 경우에만 전달'),

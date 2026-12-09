@@ -15,7 +15,7 @@ function accessRestricted(tags: Record<string, string>) {
   return ['access', 'motor_vehicle', 'motorcar', 'foot'].some(key => restricted.has(tags[key]?.toLowerCase())) ||
     tags.military !== undefined || tags.landuse === 'military' || ['off', 'closed'].includes(tags.opening_hours)
 }
-function inRing(p: Coordinates, ring: Ring) {
+export function inRing(p: Coordinates, ring: Ring) {
   let inside = false
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const [x, y] = ring[i], [lastX, lastY] = ring[j]

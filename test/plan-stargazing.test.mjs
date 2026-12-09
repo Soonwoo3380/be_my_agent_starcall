@@ -5,6 +5,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createServer } from '../src/server.mjs'
 import { observationWalk } from '../src/observation-walk.mjs'
 import { skyTargets } from '../src/sky-targets.mjs'
+import { loadCandidates } from '../core/discovery.ts'
 import publishedNightRoutes from '../data/published-night-routes.json' with { type: 'json' }
 
 const clock = () => Date.parse('2026-12-08T17:00:00+09:00')
@@ -17,6 +18,7 @@ const request = { origin: '경북대 근처', travel_mode: 'car', max_travel_min
 const suseo = { ...origin, name: '수서역' }
 const suseoRequest = { ...request, origin: suseo.name }
 const awayFromSuseo = { ...suseoRequest, exclude_origin: true }
+const nearbyCampus = { origin: '경북대', travel_mode: 'car', exclude_origin: true, timing_preference: 'best_available' }
 const resolveSuseo = async () => suseo
 const endOfTonight = '2026-12-09T06:00'
 
@@ -233,18 +235,188 @@ test('away-only search reports incomplete night access without falling back to t
   t.diagnostic(answer.split('\n')[0])
 })
 
-test('away-only plans preserve timing preference and ask for missing travel options', async t => {
+test('away-only plans preserve timing preference and ask for a missing travel mode', async t => {
   const { client, calls } = await connect(t, { originCloud: 2, destinationCloud: at => at < endOfTonight ? 40 : 5 }, { resolve: resolveSuseo })
-  const missing = await plan(client, { origin: '수서역', travel_mode: 'car', exclude_origin: true })
+  const missing = await plan(client, { origin: '수서역', exclude_origin: true })
   assert.equal(missing.result.status, 'travel_options_required')
   assert.equal(missing.result.plan, undefined)
   assert.equal(calls.discover, 0)
-  assert.match(missing.answer, /최대 이동 시간을 알려주세요/)
+  assert.match(missing.answer, /이동 수단과 최대 이동 시간을 알려주세요/)
   assert.equal((await plan(client, awayFromSuseo)).result.status, 'observe_today')
   const best = await plan(client, { ...awayFromSuseo, timing_preference: 'best_available' })
   assert.equal(best.result.status, 'observe_later')
   assert.equal(best.result.plan.place.name, point.name)
   assert.match(best.answer, /오늘도 가능하지만 전체 예보에서 더 좋은 시간/)
+})
+
+test('both campus prompts map to one nearby call and rank reachable places by actual driving time', async t => {
+  const shorter = { name: '합성 25분 관측지', lat: origin.lat + 0.12, lng: origin.lng }
+  const longer = { name: '합성 45분 관측지', lat: origin.lat + 0.04, lng: origin.lng }
+  const radii = []
+  const sites = [{ ...origin, name: '경북대 별칭' }, shorter, longer]
+  const { client, calls } = await connect(t, { destinationCloud: (at, p) => p.lat === longer.lat ? 3 :
+    ['2026-12-08T21:00', '2026-12-08T22:00'].includes(at) ? 12 : 38 }, {
+    async space(_, radius) {
+      radii.push(radius)
+      return { grid: sites.map(site => ({ name: site.name, observationCoordinates: site })), boundaryAvailable: true, mapAvailable: true }
+    },
+    async amenities(p) { return { parking: { status: 'looked_up', places: [{ ...parking, lat: p.lat + .001, lng: p.lng }] } } },
+    async route(_, p) {
+      return { status: 'route_found', duration_seconds: (p.lat === shorter.lat + .001 ? 25 : 45) * 60, road_endpoint: p }
+    },
+  })
+  for (const prompt of ['운전 한도 생략', '시간 제한 없음']) {
+    const { answer, result } = await plan(client, nearbyCampus)
+    assert.equal(result.search.exclude_origin, true)
+    assert.equal(result.origin.name, '경북대학교 대구캠퍼스 대표 위치')
+    assert.equal(result.search.max_travel_minutes, undefined)
+    assert.deepEqual(result.search.radius_stages_meters, [20_000])
+    assert.equal(result.search.examined_places, 2)
+    assert.equal(result.search.driving_routes_checked, 2)
+    assert.equal(result.plan.place.name, shorter.name)
+    assert.equal(result.plan.observe_at, '2026-12-08T21:30:00+09:00')
+    assert.equal(result.plan.journey.driving_seconds, 25 * 60)
+    assert.match(answer, /확인한 관측 후보 중 가장 가깝고, 차로 약 25분 걸려요/)
+    assert.match(answer, /먼저 볼 별/)
+    assert.match(answer, /돌아오는 길/)
+    assert.doesNotMatch(answer, /차량 주행 한도|최대 이동 시간/)
+    t.diagnostic(`${prompt} ${JSON.stringify(nearbyCampus)} → ${answer.split('\n')[0]}`)
+  }
+  assert.deepEqual(calls.resolve, ['대구광역시 북구 대학로 80', '대구광역시 북구 대학로 80'])
+  assert.deepEqual(radii, [20_000, 20_000])
+})
+
+test('nearby search expands past poor weather and retains an explicit driving limit', async t => {
+  const cloudy = { name: '합성 가까운 관측지', lat: origin.lat + .05, lng: origin.lng }
+  const clear = { name: '합성 45분 관측지', lat: origin.lat - .26, lng: origin.lng }
+  const radii = [], routes = []
+  const { client } = await connect(t, { destinationCloud: (_, p) => p.lat === cloudy.lat ? 93 : 8 }, {
+    async space(_, radius) {
+      radii.push(radius)
+      return { grid: [cloudy, clear].map(site => ({ name: site.name, observationCoordinates: site })), boundaryAvailable: true, mapAvailable: true }
+    },
+    async amenities(p) { return { parking: { status: 'looked_up', places: [{ ...parking, lat: p.lat + .001, lng: p.lng }] } } },
+    async route(_, p) { routes.push(p); return { status: 'route_found', duration_seconds: 45 * 60, road_endpoint: p } },
+  })
+  const { answer, result } = await plan(client, nearbyCampus)
+  assert.deepEqual(radii, [20_000, 40_000])
+  assert.equal(routes.length, 1)
+  assert.equal(result.search.examined_places, 2)
+  assert.equal(result.plan.place.name, clear.name)
+  assert.equal(result.plan.journey.driving_seconds, 45 * 60)
+  assert.match(answer, /더 가까운 일부 후보는 관측할 만한 기상 시간대/)
+  assert.match(answer, /지도 탐색 직선 반경 40km/)
+
+  const limited = await plan(client, { ...nearbyCampus, max_travel_minutes: 30 })
+  assert.equal(limited.result.status, 'no_plan')
+  assert.equal(limited.result.search.round_trip_qualified_places, 0)
+  assert.match(limited.answer, /모두 주행 한도 30분을 넘어/)
+  assert.doesNotMatch(limited.answer, /45분 관측지에서 별을 보는 걸 추천/)
+  t.diagnostic(`한도 생략 → ${answer.split('\n')[0]} / 한도 30분 → ${limited.answer.split('\n')[0]}`)
+})
+
+test('an away-only campus request excludes the mapped campus before and after snapping to a walking point', async t => {
+  const inside = { name: '합성 교내 관측지', lat: 35.893, lng: 128.612 }
+  const outside = { name: '합성 교외 후보', lat: 35.900, lng: 128.616 }
+  const { client, calls } = await connect(t, {}, {
+    async space() { return { grid: [inside, outside, point].map(site => ({ name: site.name, observationCoordinates: site })), boundaryAvailable: true, mapAvailable: true } },
+    nearbyWalkObservation({ point: candidate }) { return candidate.lat === outside.lat ? inside : null },
+  })
+  const { result } = await plan(client, nearbyCampus)
+  assert.equal(result.plan.place.name, point.name)
+  assert.equal(result.search.discovered_places, 2)
+  assert.equal(calls.route, 1)
+})
+
+test('nearby search reuses a shared parking route across areas and forecasts and withholds unverified access', async t => {
+  const inner = { name: '합성 가까운 관측지', lat: origin.lat + .178, lng: origin.lng }
+  const outer = { name: '합성 바깥 관측지', lat: origin.lat + .181, lng: origin.lng }
+  const sharedParking = { ...parking, lat: origin.lat + .18, lng: origin.lng }
+  const radii = [], forecasts = [], walks = []
+  const { providers } = fixture()
+  const { client, calls } = await connect(t, {}, {
+    async space(_, radius) {
+      radii.push(radius)
+      return { grid: [inner, outer].map(site => ({ name: site.name, observationCoordinates: site })), boundaryAvailable: true, mapAvailable: true }
+    },
+    async forecasts(points, _, { forecastDays }) {
+      forecasts.push(...points.map(point => [point.lat, forecastDays]))
+      return providers.forecasts(points)
+    },
+    async amenities() { return { parking: { status: 'looked_up', places: [sharedParking] } } },
+    observationWalk({ observation }) { walks.push(observation.name); return { reason: 'parking_to_network_gap' } },
+  })
+  const { answer, result } = await plan(client, nearbyCampus)
+  assert.deepEqual(radii, [20_000, 40_000, 80_000])
+  assert.deepEqual(forecasts, [[inner.lat, 4], [outer.lat, 4], [inner.lat, 7], [outer.lat, 7]])
+  assert.deepEqual(walks, [inner.name, outer.name, inner.name, outer.name])
+  assert.equal(calls.route, 1)
+  assert.equal(result.status, 'no_plan')
+  assert.equal(result.search.forecast_days, 7)
+  assert.equal(result.search.driving_routes_checked, 1)
+  assert.equal(result.search.round_trip_qualified_places, 0)
+  assert.equal(result.search.incomplete, true)
+  assert.match(answer, /야간 출입과 관측 지점까지의 경로를 확인하지 못했습니다/)
+  assert.match(answer, /지도 탐색 직선 반경 80km/)
+  assert.doesNotMatch(answer, /최대 이동 시간/)
+})
+
+test('expanded named discovery shortlists outer sites independently of dense inner sites', () => {
+  const outer = { name: '합성 20~40km 전망 지점', lat: origin.lat + .26, lng: origin.lng }
+  const sites = [...Array.from({ length: 20 }, (_, i) => ({ name: `합성 가까운 전망 지점 ${i}`,
+    lat: origin.lat + .02 + i * .004, lng: origin.lng })), outer]
+  const elements = sites.flatMap((site, i) => [
+    { type: 'node', id: i * 2, lat: site.lat, lon: site.lng, tags: { name: site.name, tourism: 'viewpoint' } },
+    { type: 'node', id: i * 2 + 1, lat: site.lat + .0005, lon: site.lng, tags: { amenity: 'parking' } },
+  ])
+  const options = { requireMappedParking: true, kinds: ['전망 지점'] }
+  const ordinary = loadCandidates(origin, 40_000, elements, options)
+  assert.equal(ordinary.inRangeCount, 21)
+  assert.equal(ordinary.candidates.some(site => site.name === outer.name), false)
+  const expanded = loadCandidates(origin, 40_000, elements, { ...options, innerRadiusMeters: 20_000 })
+  assert.deepEqual(expanded.candidates.map(site => site.name), [outer.name])
+})
+
+test('nearby plans honor the requested today preference and explain a shorter inaccessible route', async t => {
+  const short = { name: '합성 접근 미확인 장소', lat: origin.lat + .04, lng: origin.lng }
+  const usable = { name: '합성 접근 확인 장소', lat: origin.lat + .05, lng: origin.lng }
+  const { providers } = fixture()
+  const { client } = await connect(t, { destinationCloud: at => at < endOfTonight ? 40 : 5 }, {
+    async space() { return { grid: [short, usable].map(site => ({ name: site.name, observationCoordinates: site })), boundaryAvailable: true, mapAvailable: true } },
+    async amenities(p) { return { parking: { status: 'looked_up', places: [{ ...parking, lat: p.lat + .001, lng: p.lng }] } } },
+    async route(_, p) { return { status: 'route_found', duration_seconds: (p.lat === short.lat + .001 ? 25 : 45) * 60, road_endpoint: p } },
+    observationWalk(args) { return args.observation.lat === short.lat ? { reason: 'parking_to_network_gap' } : providers.observationWalk(args) },
+  })
+  const today = await plan(client, { ...nearbyCampus, timing_preference: 'today_first' })
+  assert.equal(today.result.status, 'observe_today')
+  assert.equal(today.result.plan.place.name, usable.name)
+  assert.match(today.answer, /차로 더 가까운 후보는 야간 이용이나 주차 후 왕복 조건을 확인하지 못했어요/)
+  const better = await plan(client, nearbyCampus)
+  assert.equal(better.result.status, 'observe_later')
+  assert.equal(better.result.plan.place.name, usable.name)
+})
+
+test('automatic search keeps road lookups available for a nearer site that only clears after day four', async t => {
+  const late = { name: '합성 5일차 관측지', lat: origin.lat + .01, lng: origin.lng }
+  const other = [.02, .19, .37].flatMap(start => Array.from({ length: 6 }, (_, i) => ({ name: `합성 접근 제한 ${start} ${i}`,
+    lat: origin.lat + start + i * .007, lng: origin.lng })))
+  const requested = []
+  const { providers } = fixture()
+  const { client } = await connect(t, { destinationCloud: (at, p) => p.lat === late.lat && at < '2026-12-12T06:00' ? 95 : 8 }, {
+    async space() { return { grid: [late, ...other].map(site => ({ name: site.name, observationCoordinates: site })), boundaryAvailable: true, mapAvailable: true } },
+    async amenities(p) { return { parking: { status: 'looked_up', places: [{ ...parking, lat: p.lat + .001, lng: p.lng }] } } },
+    async route(_, p) { requested.push(p.lat); return { status: 'route_found', duration_seconds: 25 * 60, road_endpoint: p } },
+    observationWalk(args) { return args.observation.lat === late.lat ? providers.observationWalk(args) : { reason: 'parking_to_network_gap' } },
+  })
+  const { result } = await plan(client, nearbyCampus)
+  assert.equal(result.status, 'observe_later')
+  assert.equal(result.plan.place.name, late.name)
+  assert.equal(result.plan.forecast_recheck_recommended, true)
+  assert.equal(result.search.forecast_days, 7)
+  assert.deepEqual(result.search.radius_stages_meters, [20_000])
+  assert.equal(requested.indexOf(late.lat + .001), 12)
+  assert.equal(requested.length, new Set(requested).size)
+  assert.ok(requested.length <= 18)
 })
 
 test('same request, tonight is suitable and drive, walk and star appear in one answer', async t => {

@@ -158,7 +158,7 @@ function renderSearch(search, expanded = false) {
     ['지도 탐색 직선 반경', Number.isFinite(search.radius_meters) ? `${number.format(search.radius_meters / 1000)}km` : null],
     ['예보 검토 지점', Number.isFinite(search.examined_places) ? `${search.examined_places}곳` : null],
     ['기상 조건에 맞는 후보', Number.isFinite(search.weather_qualified_places) ? `${search.weather_qualified_places}곳` : null],
-    ['차량 경로 조회 시도', Number.isFinite(search.max_travel_minutes) && Number.isFinite(search.driving_routes_checked) ? `${search.driving_routes_checked}건` : null],
+    ['차량 경로 조회 시도', Number.isFinite(search.radius_meters) && Number.isFinite(search.driving_routes_checked) ? `${search.driving_routes_checked}건` : null],
     ['왕복 접근 조건 통과', Number.isFinite(search.round_trip_qualified_places) ? `${search.round_trip_qualified_places}곳` : null],
     ['확보한 예보의 마지막 시각', search.forecast_checked_to ? dateTime(search.forecast_checked_to) : null],
   ]

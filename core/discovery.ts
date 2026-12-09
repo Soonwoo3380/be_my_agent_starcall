@@ -157,7 +157,7 @@ function discover(elements: OsmElement[], origin: Coordinates, radius: number, c
 
 export function loadCandidates(
   origin: Coordinates, radiusMeters: number, elements: OsmElement[] | null,
-  options: { kinds?: string[]; requireMappedParking?: boolean } = {},
+  options: { kinds?: string[]; requireMappedParking?: boolean; innerRadiusMeters?: number } = {},
 ) {
   const candidates = [...offlineCandidates(origin), ...naturalCandidates(origin)]
   const counts: Record<string, number> = {}
@@ -176,9 +176,12 @@ export function loadCandidates(
       }
     }
   }
-  const inRange = candidates.filter(c => c.directDistanceMeters <= radiusMeters &&
-    (!options.kinds || options.kinds.includes(c.kind)) &&
-    (!options.requireMappedParking || c.vehicleDestination.kind === 'parking'))
+  const inRange = candidates.filter(c => {
+    const distance = options.innerRadiusMeters === undefined ? c.directDistanceMeters : haversineMeters(origin, c.observationCoordinates)
+    return distance <= radiusMeters && (options.innerRadiusMeters === undefined || distance > options.innerRadiusMeters) &&
+      (!options.kinds || options.kinds.includes(c.kind)) &&
+      (!options.requireMappedParking || c.vehicleDestination.kind === 'parking')
+  })
     .sort((a, b) => a.directDistanceMeters - b.directDistanceMeters)
   const shortlist = discoveryShortlist(inRange)
   return { discovery: elements ? 'available_snapshot' : 'unavailable', counts, inRangeCount: inRange.length, candidates: shortlist }

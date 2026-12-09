@@ -142,10 +142,10 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
     return rows
   }
 
-  async function conditions(points, signal, screenedLights, forecastOptions) {
+  async function conditions(points, signal, screenedLights, { forecastRows, ...forecastOptions } = {}) {
     if (!points.length) return []
     const [rows, regional, lights] = await Promise.all([
-      forecasts(points, signal, forecastOptions), regionalData(points, clock()),
+      forecastRows ?? forecasts(points, signal, forecastOptions), regionalData(points, clock()),
       screenedLights ?? loadNightlights(points, signal).then(values => values.map(value => ({
         value, status: value ? 'available' : 'no_valid_data' }))).catch(() => points.map(() => ({ value: null, status: 'provider_unavailable' }))),
     ])

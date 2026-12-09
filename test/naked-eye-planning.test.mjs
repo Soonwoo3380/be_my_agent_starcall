@@ -26,7 +26,8 @@ function proof(point, value = 21.45) {
 
 async function fixture(t, { sites = [near, far], records = [proof(origin, 18), proof(near), proof(far)], cloud = () => 8,
   visibility = () => 24_000, connected = () => true, recordedForecastDays = 7,
-  publicView = false, routeMinutes = point => point.lat > 35.7 ? 25 : 45, onForecast = () => {}, overrides = {} } = {}) {
+  publicView = false, routeMinutes = point => point.lat > 35.7 ? 25 : 45, onForecast = () => {},
+  discoveryIncomplete = false, overrides = {} } = {}) {
   const calls = { routes: [], radii: [], days: [] }
   const evidence = new Map(records.map(record => [key(record.observationCoordinates), record]))
   function rows(points, forecastDays) {
@@ -54,7 +55,7 @@ async function fixture(t, { sites = [near, far], records = [proof(origin, 18), p
     async conditions(points, _, __, { forecastDays, forecastRows }) { return forecastRows ?? rows(points, forecastDays) },
     async parkingCandidates(start, radius, inner) {
       calls.radii.push(radius)
-      return { available: true, incomplete: false, candidates: sites.flatMap(point => {
+      return { available: true, incomplete: discoveryIncomplete, candidates: sites.flatMap(point => {
         const distance = haversineMeters(start, point)
         if (distance > radius || distance <= inner) return []
         const record = evidence.get(key(point))
@@ -373,6 +374,17 @@ test('an explicit day ten is checked as a reference without a confirmed visit', 
   assert.deepEqual([...new Set(calls.days)], [14])
 })
 
+test('a remote date still explains the seven-day visit limit when the reference forecast finds no candidate', async t => {
+  const { plan } = await fixture(t, { recordedForecastDays: 14, cloud: () => 92 })
+  const result = await plan({ ...request, observe_from: '2026-12-17T22:00+09:00', observe_until: '2026-12-18T00:00+09:00' })
+  assert.equal(result.status, 'no_plan')
+  assert.equal(result.plan, undefined)
+  assert.equal(result.recheck, undefined)
+  assert.match(result.answer, /방문 계획을 확정하는 7일 범위 밖/)
+  assert.match(result.answer, /참고 예보/)
+  assert.doesNotMatch(result.answer, /길찾기|가는 길/)
+})
+
 test('sky proof requires ground or validated model evidence attached to the observation spot', () => {
   const zenith = proof(near)
   assert.equal(assessNakedEyeSite(far, zenith, now).status, 'sky_evidence_missing')
@@ -436,7 +448,7 @@ test('published parking exit restrictions block a visit even if the view remains
     async parkingCandidates(_, radius) {
       if (radius !== 20_000) return { available: true, candidates: [] }
       const active = { source: 'https://example.org/hours', hours: { checked_date_kst: '2026-12-01', always_open: true } }
-      const exit = { source: active.source, hours: { checked_date_kst: '2026-12-01',
+      const exit = { source: 'https://example.org/exit-hours', hours: { checked_date_kst: '2026-12-01',
         dates: { '2026-12-08': [['09:00', '20:00']] } } }
       return { available: true, candidates: [{ parking: { ...near, kind: 'parking', url: 'https://example.org/lot' },
         site: { same_site: true, source: active.source, access: active }, access: { parking: active, exit } }] }
@@ -449,6 +461,8 @@ test('published parking exit restrictions block a visit even if the view remains
     observe_until: '2026-12-08T19:50+09:00' })
   assert.equal(beforeClosing.status, 'observe_today')
   assert.match(beforeClosing.answer, /관측 종료·출차.+오후 7:50/)
+  assert.match(beforeClosing.answer, /\[야간 주차 이용 근거\]\(https:\/\/example\.org\/hours\)/)
+  assert.match(beforeClosing.answer, /\[출차 시간 근거\]\(https:\/\/example\.org\/exit-hours\)/)
 })
 
 test('confirmed parking hours are separate from tourism descriptions and map restrictions', () => {
@@ -502,4 +516,69 @@ test('parking holds distinguish weather, unverified access, and incomplete looku
     assert.match(result.answer, /확인 범위/)
     assert.doesNotMatch(result.answer, /차량 길찾기/)
   }
+})
+
+test('the same midnight trip preserves the exit and distinguishes the shorter limit and late departure', async t => {
+  const { plan } = await fixture(t, { sites: [near], routeMinutes: () => 43.5, discoveryIncomplete: true })
+  const args = { ...request, travel_mode: 'car',
+    observe_from: '2026-12-11T23:00+09:00', observe_until: '2026-12-12T00:00+09:00' }
+  const sixty = await plan({ ...args, max_travel_minutes: 60 })
+  assert.equal(sixty.plan.journey.departure_at, '2026-12-11T22:16:00+09:00')
+  assert.equal(sixty.plan.journey.driving_seconds, 2610)
+  assert.equal(sixty.plan.journey.parking_exit_at, '2026-12-12T00:00:00+09:00')
+  assert.equal(sixty.plan.exit_timing_note, undefined)
+  assert.match(sixty.answer, /관측 종료·출차.+12월 12일 오전 12:00.+야간 주차 이용 근거/)
+
+  const thirty = await plan({ ...args, max_travel_minutes: 30 })
+  assert.equal(thirty.status, 'no_plan')
+  assert.deepEqual(thirty.search.parking_candidate_outcomes, { driving_limit: 1 })
+  assert.match(thirty.answer, /조회 한도.*주행 한도 30분을 초과했어요/)
+  assert.doesNotMatch(thirty.answer, /야간 이용·진입·출차|차량 길찾기/)
+
+  const late = await plan({ ...args, depart_at: '2026-12-11T23:45+09:00' })
+  assert.equal(late.status, 'no_plan')
+  assert.deepEqual(late.search.parking_candidate_outcomes, { arrival_too_late: 1 })
+  assert.match(late.answer, /정한 출발 시각.+관측 시간대에 맞춰 도착할 수 없었어요/)
+  assert.doesNotMatch(late.answer, /가는 길/)
+})
+
+test('a lookup cap preserves the reason a promising lot failed route or nighttime verification', async t => {
+  const wrongEndpoint = await fixture(t, { sites: [near], discoveryIncomplete: true, overrides: {
+    async route() { return { status: 'route_found', duration_seconds: 1200, road_endpoint: far } },
+  } })
+  const accessUnknown = await fixture(t, { sites: [near], discoveryIncomplete: true, connected: () => false })
+  for (const [setup, outcome, reason] of [
+    [wrongEndpoint, 'parking_route_unverified', /차량 경로가 주차장 안까지 이어지는지 확인하지 못했어요/],
+    [accessUnknown, 'night_access_unverified', /야간 진입·출차나 현장 이용 여부를 확인하지 못했어요/],
+  ]) {
+    const result = await setup.plan()
+    assert.equal(result.status, 'no_plan')
+    assert.deepEqual(result.search.parking_candidate_outcomes, { [outcome]: 1 })
+    assert.match(result.answer, /조회 한도/)
+    assert.match(result.answer, reason)
+  }
+})
+
+test('a closed window does not imply an over-limit lot fails nighttime access in every window', async t => {
+  const record = proof(near)
+  record.site.access = { source: 'https://example.org/hours',
+    hours: { checked_date_kst: '2026-12-01', dates: { '2026-12-08': [['20:00', '22:30']] } } }
+  const { plan } = await fixture(t, { sites: [near], records: [record], discoveryIncomplete: true, routeMinutes: () => 45 })
+  const result = await plan({ ...request, travel_mode: 'car', max_travel_minutes: 30,
+    observe_from: '2026-12-08T19:00+09:00', observe_until: '2026-12-08T22:00+09:00' })
+  assert.equal(result.status, 'no_plan')
+  assert.equal(result.search.closed_round_trip_places, 1)
+  assert.deepEqual(result.search.parking_candidate_outcomes, { driving_limit: 1 })
+  assert.match(result.answer, /주행 한도 30분/)
+  assert.doesNotMatch(result.answer, /야간 이용·진입·출차/)
+})
+
+test('different lots can explain a driving limit breach and missing nighttime access together', async t => {
+  const { plan } = await fixture(t, { connected: p => p.lat === far.lat })
+  const result = await plan({ ...request, travel_mode: 'car', max_travel_minutes: 30,
+    observe_from: '2026-12-08T19:00+09:00', observe_until: '2026-12-08T22:00+09:00' })
+  assert.equal(result.status, 'no_plan')
+  assert.deepEqual(result.search.parking_candidate_outcomes, { night_access_unverified: 1, driving_limit: 1 })
+  assert.match(result.answer, /1곳은 주행 한도 30분을 초과했어요/)
+  assert.match(result.answer, /1곳은 관측 시간의 야간 진입·출차나 현장 이용 여부를 확인하지 못했어요/)
 })

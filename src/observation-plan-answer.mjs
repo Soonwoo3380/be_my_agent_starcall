@@ -91,20 +91,26 @@ function parkingSearchSummary(search) {
 
 function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search }, originLine) {
   const { place, window, journey, conditions, sky_quality: sky, wait_alternative: later } = plan
-  const skyBasis = sky.measurement ? '하늘 밝기 기록' : '주변 야간광 자료'
+  const skyBasis = sky.measurement ? '하늘 밝기 기록과' : '주변 야간광 자료와'
   const fieldLimit = sky.limitations?.includes('local_lighting_unverified')
     ? ' 현장 조명과 실제 맨눈 가시성은 현장에서 확인하지 못했어요.'
     : ' 실제 맨눈 가시성은 현장에서 확인하지 못했어요.'
   const traffic = journey.traffic_basis === 'current_at_lookup' ? ' (조회 시점 교통 기준)' : ''
+  const access = journey.night_access_sources
+  const accessLinks = [
+    access?.parking && `[야간 주차 이용 근거](${access.parking})`,
+    access?.exit && access.exit !== access.parking && `[출차 시간 근거](${access.exit})`,
+  ].filter(Boolean).join(' · ')
   return [
     `**${text(place.name)} · ${whenWindow(window)}**`,
     tonightReason,
-    `**맨눈 관측 유망** ${skyBasis}와 [열린 시야 근거](${sky.site.source})가 있어요. 그 시간엔 달이 지평선 아래고 구름은 최대 약 ${conditions.max_cloud_cover_pct.toFixed(0)}%로 예보됐어요.${fieldLimit}`,
+    `**맨눈 관측 유망** ${skyBasis} [열린 시야 근거](${sky.site.source})가 있어요. 그 시간엔 달이 지평선 아래고 구름은 최대 약 ${conditions.max_cloud_cover_pct.toFixed(0)}%로 예보됐어요.${fieldLimit}`,
     `**가는 길${journey.reference_only ? ' · 차량 기준 참고' : ''}** ${when(journey.departure_at)} 출발 · 차량 약 ${duration(journey.driving_seconds)}${traffic} · [차량 길찾기](${journey.maps.driving})`,
+    journey.parking_exit_at && [`**관측 종료·출차** ${when(journey.parking_exit_at)} 관측을 마치고 출차할 계획이에요.`,
+      accessLinks, plan.exit_timing_note].filter(Boolean).join(' '),
     originLine,
     journey.viewing_area && `**별 볼 자리** ${text(journey.viewing_area)}`,
     plan.short_window_note,
-    plan.exit_timing_note && `**관측 종료·출차** ${when(journey.parking_exit_at)}. ${plan.exit_timing_note}`,
     later && `**기다리면** ${whenWindow(later.window)}에 ${text(later.place.name)}에서 볼 만해요. 편도 차량 이동이 약 ${duration(later.saved_driving_seconds)} 줄어요${later.traffic_basis === 'current_at_lookup' || traffic ? ' (조회 시점 교통 기준)' : ''}.`,
     plan.forecast_recheck_recommended && '출발 전에 구름과 강수 예보를 다시 확인해 주세요.',
     `확인한 후보 중${status === 'observe_today' ? ' 오늘' : ''} 차량 이동이 가장 짧아요.${search.incomplete ? ' 일부 후보는 확인을 마치지 못했어요.' : ''}`,

@@ -184,6 +184,8 @@ test('the public parking record and forecast hold reach the demo with the date a
   assert.equal(structured.plan.place.name, '황매산 정상주차장')
   assert.equal(structured.plan.sky_quality.status, 'promising_parking_sky')
   assert.equal(structured.plan.observing_night, '2026-12-09')
+  assert.match(response.content[0].text, /관측 종료·출차.+12월 9일 오후 8:00.+야간 주차 이용 근거/)
+  assert.ok(response.content[0].text.includes(structured.plan.journey.night_access_sources.parking))
   assert.deepEqual(calls, [4])
   let currentReply = response
   const agentBody = () => ({ outputs: [{ outputs: [{ results: { message: { text: currentReply.content[0].text, data: {
@@ -222,7 +224,7 @@ test('the public parking record and forecast hold reach the demo with the date a
   await get('#observation-form').fire('submit')
   const hold = get('#result').children[0].textContent
   t.diagnostic(`시연 화면 보류 → ${hold}`)
-  assert.match(hold, /관측 추천 보류.*조회 한도.*예보상 맞는 시간이 없었어요/s)
+  assert.match(hold, /관측 추천 보류.*조회 한도.*예보가 관측 조건에 맞지 않는 시간이 있었어요/s)
   assert.match(hold, /가장 늦은 시각.*이후 참고 예보/s)
   assert.doesNotMatch(get('#result').textContent, /차량 길찾기/)
 })

@@ -246,20 +246,39 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
       stats.nearestSkyRejection = Math.min(stats.nearestSkyRejection, haversineMeters(origin, point))
       return
     }
+    function recordOutcome(reason) {
+      if (!stats.parkingOutcomes.has(reason)) stats.parkingOutcomes.set(reason, new Set())
+      stats.parkingOutcomes.get(reason).add(key)
+    }
     const moonBlocked = collectWeatherBlocked && !forecastMissing && assessed.counts.moonlit_or_short > 0
       ? assessSite(point, row, slots, now, {}, false, false).suitable.filter(slot => slot.current.moonAltitude > 0)
         .map(slot => ({ ...slot, moonBlocked: true })) : []
     const windows = [...assessed.suitable, ...(!forecastMissing ? assessed.weatherBlocked : []), ...moonBlocked]
-    if (!windows.length) return
+    if (!windows.length) {
+      if (forecastMissing) recordOutcome('forecast_missing')
+      return
+    }
     // Check the published hours before spending a vehicle request. Arrival
     // is checked again with the actual drive duration before a plan is built.
+    let unverifiedHours = false
+    let closedHours = false
     const eligible = windows.filter(slot => {
       const access = parkingVisitAccess({ candidate, geometry, arrival: slot.from, from: slot.from, until: slot.until, now })
-      if (access === 'unverified') gap('night_access_unverified')
-      if (access === 'closed') stats.closedTrips.add(key)
+      if (access === 'unverified') {
+        gap('night_access_unverified')
+        unverifiedHours = true
+      }
+      if (access === 'closed') {
+        stats.closedTrips.add(key)
+        closedHours = true
+      }
       return access === 'verified'
     })
-    if (!eligible.length) return
+    if (!eligible.length) {
+      if (unverifiedHours) recordOutcome('night_access_unverified')
+      else if (closedHours) recordOutcome('night_access_closed')
+      return
+    }
     async function checkRoute(limit) {
       signal.throwIfAborted()
       if (!shared.routes.has(key)) {
@@ -269,17 +288,45 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
       const route = await shared.routes.get(key)
       signal.throwIfAborted()
       const drive = route?.duration_seconds
-      if (route?.status !== 'route_found' || !Number.isFinite(drive) || drive < 0) { gap('route_data_missing'); return }
-      if (!geometry.contains(route.road_endpoint)) { gap('parking_route_unverified'); return }
-      if (drive > maxDrivingSeconds) { shared.overLimit.add(key); return }
+      if (route?.status !== 'route_found' || !Number.isFinite(drive) || drive < 0) {
+        gap('route_data_missing')
+        recordOutcome('route_data_missing')
+        return
+      }
+      if (!geometry.contains(route.road_endpoint)) {
+        gap('parking_route_unverified')
+        recordOutcome('parking_route_unverified')
+        return
+      }
+      if (drive > maxDrivingSeconds) {
+        shared.overLimit.add(key)
+        recordOutcome('driving_limit')
+        return
+      }
       stats.driveAccepted.add(key)
+      let missedViewingWindow = false
+      let reachedViewingWindow = false
       for (const slot of eligible) {
         const depart = departure ?? Math.floor((slot.from - drive * 1000) / 60_000) * 60_000
         const arrive = depart + drive * 1000
-        if (depart < (departure === null ? now : now - 60_000) || arrive > slot.from) continue
+        const suitable = !slot.weatherBlocked && !slot.moonBlocked
+        if (depart < (departure === null ? now : now - 60_000)) continue
+        if (arrive > slot.from) {
+          if (suitable) missedViewingWindow = true
+          continue
+        }
+        if (suitable) reachedViewingWindow = true
         const access = parkingVisitAccess({ candidate, geometry, arrival: arrive, from: slot.from, until: slot.until, now })
-        if (access === 'closed') { stats.closedTrips.add(key); continue }
-        if (access !== 'verified') { gap('night_access_unverified'); continue }
+        if (access === 'closed') {
+          stats.closedTrips.add(key)
+          if (suitable) recordOutcome('night_access_closed')
+          continue
+        }
+        if (access !== 'verified') {
+          gap('night_access_unverified')
+          if (suitable) recordOutcome('night_access_unverified')
+          continue
+        }
         if (slot.weatherBlocked) { shared.weatherBlockedPlaces.add(key); continue }
         if (slot.moonBlocked) { shared.moonBlockedPlaces.add(key); continue }
         stats.roundTrips.add(key)
@@ -301,6 +348,7 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
           traffic_retrieved_at: route.source?.retrieved_at ?? null,
         } } })
       }
+      if (missedViewingWindow && !reachedViewingWindow) recordOutcome('arrival_too_late')
     }
     if (!shared.routes.has(key) && shared.routes.size >= ceiling) stats.deferredRoutes.push(checkRoute)
     else await checkRoute(ceiling)
@@ -580,7 +628,7 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
       const coverage = { through: -Infinity, byPlace: useDarkSky ? {} : null }
       const stats = { forecasts: new Map(), conditions: new Map(), driveAccepted: new Set(), roundTrips: new Set(),
         closedTrips: new Set(), nearestWeatherRejection: Infinity, nearestSkyRejection: Infinity, shortestAccessRejection: Infinity,
-        skyEvidence: new Map(), deferredRoutes: [] }
+        skyEvidence: new Map(), parkingOutcomes: new Map(), deferredRoutes: [] }
       let local, earlyPlan
       try {
         if (!excludeOrigin && !useDarkSky) {
@@ -644,6 +692,11 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
         if (!recheckOnly && shared.moonBlockedPlaces.size) search.moon_blocked_access_places = shared.moonBlockedPlaces.size
         search.sky_evidence = {}
         for (const status of stats.skyEvidence.values()) search.sky_evidence[status] = (search.sky_evidence[status] ?? 0) + 1
+        const outcomes = [...stats.parkingOutcomes].flatMap(([reason, keys]) => {
+          const affected = [...keys].filter(key => !stats.roundTrips.has(key)).length
+          return affected ? [[reason, affected]] : []
+        })
+        if (outcomes.length) search.parking_candidate_outcomes = Object.fromEntries(outcomes)
       }
       search.forecast_checked_to = coverage.through >= comparisonStart ? formatTime(Math.min(coverage.through, end)) : null
 
@@ -669,6 +722,8 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
             gaps: [...new Set([...earlier.search.gaps, ...search.gaps])] } }
         }
       }
+      if (!chosen && directExtended) return { ...result, status: 'no_plan',
+        reason: `요청한 날짜는 방문 계획을 확정하는 7일 범위 밖이에요. ${nakedEyeHoldReason(search)} 날짜가 가까워지면 예보를 다시 확인해 주세요.` }
       if (!chosen) return { ...result, status: 'no_plan', reason: useDarkSky ? nakedEyeHoldReason(search) : ranked.length ?
         '관측 조건이 나은 시간은 있었지만 고도와 확인된 시야 조건을 통과한 밝은 별을 찾지 못했습니다.' :
         noPlanReason(local?.counts, search, canTravel) }
@@ -811,18 +866,29 @@ function regionalLightEvidence(environment, input) {
 function nakedEyeHoldReason(search) {
   if (search.gaps.includes('route_mode_unavailable')) return '요청한 이동 수단으로 주차 관측 계획을 확인할 수 없어요.'
   const limits = ['search_deadline', 'driving_route_limit', 'destination_limit', 'discovery_shortlist']
+  const outcomes = search.parking_candidate_outcomes ?? {}
+  const findings = [
+    outcomes.driving_limit && `차량 경로를 확인한 ${outcomes.driving_limit}곳은 주행 한도 ${search.max_travel_minutes}분을 초과했어요.`,
+    outcomes.arrival_too_late && `사용자가 정한 출발 시각으로는 확인한 ${outcomes.arrival_too_late}곳의 관측 시간대에 맞춰 도착할 수 없었어요.`,
+    outcomes.night_access_closed && `시야 근거가 있는 ${outcomes.night_access_closed}곳에서는 검토한 관측 시간이 야간 이용·진입·출차 가능 시간과 맞지 않았어요.`,
+    outcomes.parking_route_unverified && `시야 근거가 있는 ${outcomes.parking_route_unverified}곳은 차량 경로가 주차장 안까지 이어지는지 확인하지 못했어요.`,
+    outcomes.route_data_missing && `시야 근거가 있는 ${outcomes.route_data_missing}곳은 차량 경로를 조회하지 못했어요.`,
+    outcomes.night_access_unverified && `시야 근거가 있는 ${outcomes.night_access_unverified}곳은 관측 시간의 야간 진입·출차나 현장 이용 여부를 확인하지 못했어요.`,
+    outcomes.forecast_missing && `시야 근거가 있는 ${outcomes.forecast_missing}곳은 관측 시간대의 기상 예보가 부족했어요.`,
+  ].filter(Boolean)
+  const details = [...findings,
+    search.weather_blocked_access_places && '야간 이용을 확인한 구간 중 예보가 관측 조건에 맞지 않는 시간이 있었어요.',
+    search.moon_blocked_access_places && '야간 이용을 확인한 구간 중 달빛 조건에 맞지 않는 시간이 있었어요.',
+  ].filter(Boolean).slice(0, 2).join(' ')
   if (search.gaps.some(gap => limits.includes(gap))) {
     const incomplete = '조회 한도에 걸려 탐색을 마치지 못했어요.'
-    if (search.weather_blocked_access_places) return `${incomplete} 야간 이용을 확인한 후보에서는 예보상 맞는 시간이 없었어요.`
-    if (search.moon_blocked_access_places) return `${incomplete} 야간 이용을 확인한 후보에서는 달빛이 적은 시간을 찾지 못했어요.`
-    if (search.weather_qualified_places && search.gaps.includes('night_access_unverified')) {
-      return `${incomplete} 기상이 맞는 일부 후보는 야간 이용을 확인하지 못했어요.`
-    }
-    return `${incomplete} 확인한 후보 중 관측 조건과 야간 이용을 함께 충족한 주차장은 없었어요.`
+    return `${incomplete} ${details || '확인한 후보 중 관측 조건과 야간 이용을 함께 충족한 주차장은 없었어요.'}`
   }
-  if (search.driving_routes_checked > 0 && search.driving_routes_over_limit === search.driving_routes_checked) {
+  if (search.driving_routes_checked > 0 && search.driving_routes_over_limit === search.driving_routes_checked &&
+      findings.length === 1) {
     return `확인한 후보의 차량 경로가 모두 주행 한도 ${search.max_travel_minutes}분을 초과했어요.`
   }
+  if (findings.length) return details
   if (search.weather_blocked_access_places) {
     const overLimit = search.driving_routes_over_limit
       ? ` 일부 후보는 주행 한도 ${search.max_travel_minutes}분도 초과했어요.` : ''

@@ -107,10 +107,11 @@ test('the same clear city data now picks a dark, accessible site for the general
   assert.equal(result.plan.journey.maps.walking, undefined)
   assert.doesNotMatch(result.answer, /도보|보행/)
   assert.ok(result.plan.sky_targets.primary.name)
-  assert.match(result.answer, /별이 많이 보일 만한 이유/)
+  assert.match(result.answer, /^\*\*합성 가까운 관측지/)
+  assert.match(result.answer, /맨눈 관측 유망/)
   assert.match(result.answer, /가는 길 · 차량 기준 참고/)
-  assert.match(result.answer, /관측 종료·출차/)
-  assert.match(result.answer, /먼저 볼 별/)
+  assert.ok(result.answer.includes(result.plan.journey.maps.driving))
+  assert.doesNotMatch(result.answer, /확인 내역|먼저 볼 별/)
   t.diagnostic(`동일 예보 → 기존 ${legacy.plan.place.name} / 새 ${result.plan.place.name} ${result.plan.observe_at}`)
 })
 
@@ -158,6 +159,39 @@ test('the best interval is chosen across the forecast when asked to compare all 
   assert.equal(result.plan.forecast_recheck_recommended, true)
 })
 
+test('today keeps priority and only a verified, materially shorter trip becomes a wait alternative', async t => {
+  const cloud = (at, point) => point.lat === near.lat && at < '2026-12-09T06:00' ? 92 : 8
+  const { plan, calls } = await fixture(t, { cloud })
+  const result = await plan()
+  t.diagnostic(result.answer.split('\n\n').filter(line => /합성|가는 길/.test(line)).join(' | '))
+  assert.equal(result.plan.place.name, far.name)
+  assert.equal(result.plan.wait_alternative.place.name, near.name)
+  assert.equal(result.plan.wait_alternative.observing_night, '2026-12-09')
+  assert.equal(result.plan.wait_alternative.saved_driving_seconds, 20 * 60)
+  assert.match(result.answer, /기다리면.*합성 가까운 관측지.*20분/)
+  assert.deepEqual(calls.days, [4, 4])
+  assert.equal(calls.routes.length, 2)
+
+  const tonight = await plan({ ...request, observe_until: '2026-12-09T06:00+09:00' })
+  assert.equal(tonight.plan.wait_alternative, undefined)
+  const slight = await fixture(t, { cloud, routeMinutes: p => p.lat === near.lat ? 35 : 45 })
+  assert.equal((await slight.plan()).plan.wait_alternative, undefined)
+  const unverified = await fixture(t, { cloud, connected: p => p.lat !== near.lat })
+  assert.equal((await unverified.plan()).plan.wait_alternative, undefined)
+})
+
+test('a short viewing window calls out lost time when a late arrival matters', async t => {
+  const { plan } = await fixture(t, { sites: [near] })
+  const input = { ...request, observe_from: '2026-12-08T20:00+09:00', observe_until: '2026-12-08T20:25+09:00' }
+  const result = await plan(input)
+  assert.equal(result.plan.journey.departure_at, '2026-12-08T19:35:00+09:00')
+  assert.match(result.answer, /관측 구간이 짧아 출발이 늦어지면/)
+  const early = await plan({ ...input, depart_at: '2026-12-08T19:15+09:00' })
+  assert.equal(early.plan.short_window_note, undefined)
+  const longer = await plan({ ...input, observe_until: '2026-12-08T21:00+09:00' })
+  assert.equal(longer.plan.short_window_note, undefined)
+})
+
 test('a partial extended forecast retains earlier same-request values and honors a refreshed adverse forecast', async t => {
   let farRefresh = null
   const { plan } = await fixture(t, { cloud: (at, point, days) => {
@@ -199,7 +233,7 @@ test('nearer wins when both skies pass and darker still wins when the nearer pro
   const tooBright = await fixture(t, { records: [proof(near, 18), proof(far)], routeMinutes: p => p.lat === far.lat ? 45 : 15 })
   const farther = await tooBright.plan()
   assert.equal(farther.plan.place.name, far.name)
-  assert.match(farther.answer, /더 가까운 일부 후보는 어두움과 열린 시야/)
+  assert.match(farther.plan.nearby_reason, /더 가까운 일부 후보는 어두움과 열린 시야/)
   const blocked = await fixture(t, { connected: p => p.lat === far.lat, routeMinutes: p => p.lat === far.lat ? 45 : 15 })
   const safe = await blocked.plan()
   assert.equal(safe.plan.place.name, far.name)
@@ -411,6 +445,10 @@ test('published parking exit restrictions block a visit even if the view remains
   const result = await setup.plan({ ...request, observe_from: '2026-12-08T19:00+09:00', observe_until: '2026-12-08T20:00+09:00' })
   assert.equal(result.status, 'no_plan')
   assert.equal(result.search.closed_round_trip_places, 1)
+  const beforeClosing = await setup.plan({ ...request, observe_from: '2026-12-08T19:00+09:00',
+    observe_until: '2026-12-08T19:50+09:00' })
+  assert.equal(beforeClosing.status, 'observe_today')
+  assert.match(beforeClosing.answer, /관측 종료·출차.+오후 7:50/)
 })
 
 test('confirmed parking hours are separate from tourism descriptions and map restrictions', () => {
@@ -443,5 +481,25 @@ test('a cloudy first four days leads to a later visit only if conditions improve
   assert.match(hold.reason, /확인한 예보에서/)
   assert.equal(hold.search.forecast_checked_to, '2026-12-14T23:00:00+09:00')
   assert.equal(hold.search.followup_forecast_checked_to, '2026-12-21T23:00:00+09:00')
-  t.diagnostic(`오늘 흐림 → ${plan.plan.observing_night} 주차장 추천 / 이후도 흐림 → ${hold.status}`)
+  t.diagnostic(`다른 날 추천 → ${plan.answer.split('\n\n')[0]} / 이후도 흐림 → ${hold.answer.split('\n\n').slice(0, 2).join(' ')}`)
+})
+
+test('parking holds distinguish weather, unverified access, and incomplete lookup', async t => {
+  const weather = await fixture(t, { sites: [near], cloud: () => 92, recordedForecastDays: 14 })
+  const access = await fixture(t, { sites: [near], connected: () => false })
+  const limit = await fixture(t, { sites: [], overrides: {
+    async parkingCandidates() { return { available: true, incomplete: true, candidates: [] } },
+  } })
+  for (const [setup, reason, incomplete] of [
+    [weather, /확인한 예보에서 방문할 만한/, false],
+    [access, /진입·출차/, true],
+    [limit, /조회 한도에 걸려 탐색을 마치지 못했어요/, true],
+  ]) {
+    const result = await setup.plan()
+    assert.equal(result.status, 'no_plan')
+    assert.equal(result.search.incomplete, incomplete)
+    assert.match(result.answer.split('\n\n')[0], reason)
+    assert.match(result.answer, /확인 범위/)
+    assert.doesNotMatch(result.answer, /차량 길찾기/)
+  }
 })

@@ -145,7 +145,7 @@ test('the demo shows an extended forecast as a night to recheck and omits direct
   assert.doesNotMatch(rendered, /차량 이동 없음|길찾기|출발 시각/)
 })
 
-test('the public parking record reaches the demo with the date and no walking instructions', async t => {
+test('the public parking record and forecast hold reach the demo with the date and no walking instructions', async t => {
   const { createProviders } = await import('../src/providers.mjs')
   const { createServer } = await import('../src/server.mjs')
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
@@ -154,13 +154,14 @@ test('the public parking record reaches the demo with the date and no walking in
   const backing = createProviders({ clock, env: {} })
   const origin = { lat: 35.435, lng: 127.95, label: '시연용 출발 좌표' }
   const calls = []
+  let cloud = 8
   const mcp = createServer({ clock, providers: { ...backing,
     async parkingRegionForecasts() { return [] },
     async forecasts(points, _, { forecastDays }) {
       calls.push(forecastDays)
       const time = Array.from({ length: forecastDays * 24 }, (_, i) =>
         new Date(Date.UTC(2026, 11, 9, i)).toISOString().slice(0, 16))
-      return points.map(() => ({ weather: { status: 'available', value: { time, cloud_cover: time.map(() => 8),
+      return points.map(() => ({ weather: { status: 'available', value: { time, cloud_cover: time.map(() => cloud),
         weather_code: time.map(() => 0), precipitation: time.map(() => 0),
         precipitation_probability: time.map(() => 5), visibility: time.map(() => 25_000) } } }))
     },
@@ -174,9 +175,9 @@ test('the public parking record reaches the demo with the date and no walking in
   t.after(async () => { await client.close(); await mcp.close() })
   await mcp.connect(remote)
   await client.connect(local)
-  const response = await client.callTool({ name: 'plan_stargazing', arguments: {
-    origin, viewing_goal: 'naked_eye_sky', search_radius_km: 10,
-  } })
+  const argumentsForPlan = { origin, viewing_goal: 'naked_eye_sky', search_radius_km: 10 }
+  const call = () => client.callTool({ name: 'plan_stargazing', arguments: argumentsForPlan })
+  const response = await call()
   assert.notEqual(response.isError, true)
   const structured = response.structuredContent
   assert.equal(structured.status, 'observe_today')
@@ -184,10 +185,11 @@ test('the public parking record reaches the demo with the date and no walking in
   assert.equal(structured.plan.sky_quality.status, 'promising_parking_sky')
   assert.equal(structured.plan.observing_night, '2026-12-09')
   assert.deepEqual(calls, [4])
-  const body = { outputs: [{ outputs: [{ results: { message: { text: response.content[0].text, data: {
-    content_blocks: [{ contents: [{ name: 'plan_stargazing', output: { structured_content: structured } }] }],
-  } } } }] }] }
-  const demo = createDemoServer({ apiKey: 'local-test-only', fetchAgent: async () => Response.json(body) })
+  let currentReply = response
+  const agentBody = () => ({ outputs: [{ outputs: [{ results: { message: { text: currentReply.content[0].text, data: {
+    content_blocks: [{ contents: [{ name: 'plan_stargazing', output: { structured_content: currentReply.structuredContent } }] }],
+  } } } }] }] })
+  const demo = createDemoServer({ apiKey: 'local-test-only', fetchAgent: async () => Response.json(agentBody()) })
   const elements = new Map()
   const get = selector => {
     if (!elements.has(selector)) elements.set(selector, new Element())
@@ -202,10 +204,25 @@ test('the public parking record reaches the demo with the date and no walking in
     } })
   await get('#observation-form').fire('submit')
   const text = get('#result').textContent
+  const parkingLink = get('#result').children.flatMap(function nodes(el) {
+    return [el, ...(el.children ?? []).flatMap(nodes)]
+  }).find(el => el.href === structured.plan.journey.maps.driving)
+  t.diagnostic(`시연 화면 → ${get('#result').children[0].textContent}`)
   assert.match(text, /12월 9일/)
   assert.match(text, /황매산 정상주차장/)
   assert.match(text, /맨눈 관측 유망/)
   assert.match(text, /관측 종료·출차 예상/)
   assert.doesNotMatch(text, /도보|보행/)
+  assert.equal(parkingLink?.href, structured.plan.journey.maps.driving)
   t.diagnostic(`공개 지도·안내와 고정 예보·차량 경로 → ${structured.plan.place.name}, ${structured.plan.window.start_at}~${structured.plan.window.end_at}`)
+
+  cloud = 92
+  currentReply = await call()
+  assert.equal(currentReply.structuredContent.status, 'no_plan')
+  await get('#observation-form').fire('submit')
+  const hold = get('#result').children[0].textContent
+  t.diagnostic(`시연 화면 보류 → ${hold}`)
+  assert.match(hold, /관측 추천 보류.*조회 한도.*예보상 맞는 시간이 없었어요/s)
+  assert.match(hold, /가장 늦은 시각.*이후 참고 예보/s)
+  assert.doesNotMatch(get('#result').textContent, /차량 길찾기/)
 })

@@ -16,6 +16,8 @@ import daeguCampusBoundary from '../data/knu-daegu-boundary.json' with { type: '
 
 const koreaOffset = 9 * hourMs
 const minimumSlotMs = 15 * 60_000
+const meaningfulDriveSavingsSeconds = 15 * 60
+const shortViewingWindowMs = 30 * 60_000
 const maxPlanningMs = 45_000
 const destinationLimit = 12
 const routeLimit = 18
@@ -281,7 +283,8 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
         if (slot.weatherBlocked) { shared.weatherBlockedPlaces.add(key); continue }
         if (slot.moonBlocked) { shared.moonBlockedPlaces.add(key); continue }
         stats.roundTrips.add(key)
-        choices.push({ ...slot, point, sky, journey: { totalSeconds: drive, departure: depart, output: {
+        choices.push({ ...slot, point, sky, parkingAccess: { candidate, geometry, arrival: arrive, from: slot.from },
+          journey: { totalSeconds: drive, departure: depart, output: {
           mode: 'car', parking_only: true, departure_at: formatTime(depart), driving_seconds: drive,
           arrival_at: formatTime(arrive), parking_arrival_at: formatTime(arrive), observation_end_at: formatTime(slot.until),
           parking_exit_at: formatTime(slot.until), parking_exit_basis: 'estimated_earliest_exit',
@@ -675,6 +678,7 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
         recheck: { place: chosen.point, observing_night: chosen.night,
           forecast_coverage: coverage.byPlace[pointKey(chosen.point)] } }
       const nearbyReason = (nearby || useDarkSky) && chosen.journey ? nearbyPlanReason(chosen, origin, search, stats) : null
+      const parkingNotes = useDarkSky ? parkingDecisionNotes(chosen, ranked, best ? null : today, now) : {}
       return { ...result, status: chosen.night === today ? 'observe_today' : 'observe_later',
         ...(chosen.night !== today && (!useDarkSky || !best && slots.some(slot => slot.night === today) && !ranked.some(slot => slot.night === today)) && { tonight_reason: useDarkSky ?
           '오늘 밤은 확인한 범위에서 별이 많은 하늘과 야간 접근 조건을 함께 충족한 계획을 찾지 못했어요.' : nearby && chosen.journey &&
@@ -689,6 +693,7 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
             forecast_coverage: coverage.byPlace[pointKey(chosen.point)] }),
           ...(chosen.at > forecastLimitKst(now, baseForecastDays) && { forecast_recheck_recommended: true }),
           ...(chosen.journey ? { journey: chosen.journey.output } : {}),
+          ...parkingNotes,
           ...(nearbyReason && { nearby_reason: nearbyReason }),
           ...(chosen.travelValue && { travel_value: chosen.travelValue }) } }
     }
@@ -748,6 +753,35 @@ function selectNakedEyePlan(options, preferredNight) {
     b.current.visibility - a.current.visibility || a.at - b.at || pointKey(a.point).localeCompare(pointKey(b.point)))[0]
 }
 
+function parkingDecisionNotes(chosen, verified, preferredNight, now) {
+  const notes = {}
+  const chosenKey = pointKey(chosen.point)
+  const sameSite = verified.filter(slot => pointKey(slot.point) === chosenKey)
+  const savings = chosen.journey.totalSeconds
+  if (chosen.night === preferredNight && savings >= meaningfulDriveSavingsSeconds) {
+    const later = selectNakedEyePlan(verified.filter(slot => slot.night > preferredNight &&
+      savings - slot.journey.totalSeconds >= meaningfulDriveSavingsSeconds), null)
+    if (later) notes.wait_alternative = {
+      place: later.point,
+      observing_night: later.night,
+      window: { start_at: formatTime(later.from), end_at: formatTime(later.until) },
+      driving_seconds: later.journey.totalSeconds,
+      saved_driving_seconds: savings - later.journey.totalSeconds,
+      traffic_basis: later.journey.output.traffic_basis,
+    }
+  }
+  const windowMs = chosen.until - chosen.from
+  const canKeepViewing = sameSite.some(slot => slot.from <= chosen.until && slot.until > chosen.until)
+  if (windowMs > 0 && windowMs <= shortViewingWindowMs && !canKeepViewing &&
+      chosen.parkingAccess.arrival + minimumSlotMs >= chosen.from + windowMs / 2) {
+    notes.short_window_note = '관측 구간이 짧아 출발이 늦어지면 볼 수 있는 시간이 크게 줄 수 있어요.'
+  }
+  if (parkingVisitAccess({ ...chosen.parkingAccess, until: chosen.until + minimumSlotMs, now }) === 'closed') {
+    notes.exit_timing_note = '야간 이용 가능 시간에 맞춰 안내한 관측 종료 시각에 출차하세요.'
+  }
+  return notes
+}
+
 function summarizedSkyQuality(slot) {
   return { ...slot.sky, ...(slot.onsiteSource && { onsite_access_source: slot.onsiteSource }),
     moonless_window: true, moon_illumination_pct: Math.round(slot.current.moonIllumination),
@@ -776,6 +810,16 @@ function regionalLightEvidence(environment, input) {
 
 function nakedEyeHoldReason(search) {
   if (search.gaps.includes('route_mode_unavailable')) return '요청한 이동 수단으로 주차 관측 계획을 확인할 수 없어요.'
+  const limits = ['search_deadline', 'driving_route_limit', 'destination_limit', 'discovery_shortlist']
+  if (search.gaps.some(gap => limits.includes(gap))) {
+    const incomplete = '조회 한도에 걸려 탐색을 마치지 못했어요.'
+    if (search.weather_blocked_access_places) return `${incomplete} 야간 이용을 확인한 후보에서는 예보상 맞는 시간이 없었어요.`
+    if (search.moon_blocked_access_places) return `${incomplete} 야간 이용을 확인한 후보에서는 달빛이 적은 시간을 찾지 못했어요.`
+    if (search.weather_qualified_places && search.gaps.includes('night_access_unverified')) {
+      return `${incomplete} 기상이 맞는 일부 후보는 야간 이용을 확인하지 못했어요.`
+    }
+    return `${incomplete} 확인한 후보 중 관측 조건과 야간 이용을 함께 충족한 주차장은 없었어요.`
+  }
   if (search.driving_routes_checked > 0 && search.driving_routes_over_limit === search.driving_routes_checked) {
     return `확인한 후보의 차량 경로가 모두 주행 한도 ${search.max_travel_minutes}분을 초과했어요.`
   }
@@ -787,10 +831,6 @@ function nakedEyeHoldReason(search) {
   if (search.moon_blocked_access_places) return '밤에 이용할 수 있는 주차장이 있었지만, 달빛이 적은 관측 시간을 확인하지 못했어요.'
   if (search.gaps.includes('route_data_missing') && search.weather_qualified_places) {
     return '조건이 맞는 시간이 있었지만, 관측 후보의 실제 주차장까지 이어지는 차량 경로를 확인하지 못했어요.'
-  }
-  const limits = ['search_deadline', 'driving_route_limit', 'destination_limit', 'discovery_shortlist']
-  if (search.gaps.some(gap => limits.includes(gap))) {
-    return '조회 범위 안에서 조건을 충족한 주차장을 찾지 못했어요. 일부 후보의 관측 조건과 야간 이용은 아직 확인하지 못했어요.'
   }
   if (!search.discovered_places) return search.gaps.includes('discovery_data_missing')
     ? '실제 주차장을 확인할 지도 자료가 부족했어요.' : '확인한 지도 범위에서 실제 주차장 후보를 찾지 못했어요.'

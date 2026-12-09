@@ -2,7 +2,12 @@ const timeOptions = { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', hou
 const kst = new Intl.DateTimeFormat('ko-KR', timeOptions)
 const kstWithWeekday = new Intl.DateTimeFormat('ko-KR', { ...timeOptions, weekday: 'short' })
 const kstNight = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'short' })
+const kstTime = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit', hour12: true })
 const when = value => kst.format(new Date(value))
+function whenWindow({ start_at: start, end_at: end }) {
+  if (start === end) return when(start)
+  return `${when(start)}~${start.slice(0, 10) === end.slice(0, 10) ? kstTime.format(new Date(end)) : when(end)}`
+}
 const text = value => String(value).replace(/[\r\n]+/g, ' ').replace(/[\\`*_\[\]<>]/g, '\\$&')
 function duration(seconds) {
   const rounded = Math.round(seconds)
@@ -72,6 +77,40 @@ function describeNakedEyeSky(sky, conditions, window) {
     `구름은 관측 시간대에 최대 약 ${conditions.max_cloud_cover_pct.toFixed(0)}% 예보예요. ${when(window.start_at)}~${when(window.end_at)}에는 달이 지평선 아래예요.`
 }
 
+function parkingSearchSummary(search) {
+  const area = Number.isFinite(search.radius_meters) ? `직선 반경 ${search.radius_meters / 1000}km · ` : ''
+  const through = search.forecast_checked_to
+  const coverage = through
+    ? `${search.forecast_days === 14 ? '참고' : '방문 계획 검토용'} 예보 중 가장 늦은 시각은 ${when(through)}이에요.`
+    : '관측에 쓸 예보 범위를 확인하지 못했어요.'
+  const followup = search.followup_forecast_checked_to
+    ? ` 이후 참고 예보는 ${when(search.followup_forecast_checked_to)}까지 확인했어요.` : ''
+  const incomplete = search.incomplete ? ' 일부 후보의 탐색은 미완료예요.' : ''
+  return `**확인 범위** ${area}예보 검토 지점 ${search.examined_places}곳. ${coverage}${followup}${incomplete}`
+}
+
+function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search }, originLine) {
+  const { place, window, journey, conditions, sky_quality: sky, wait_alternative: later } = plan
+  const skyBasis = sky.measurement ? '하늘 밝기 기록' : '주변 야간광 자료'
+  const fieldLimit = sky.limitations?.includes('local_lighting_unverified')
+    ? ' 현장 조명과 실제 맨눈 가시성은 현장에서 확인하지 못했어요.'
+    : ' 실제 맨눈 가시성은 현장에서 확인하지 못했어요.'
+  const traffic = journey.traffic_basis === 'current_at_lookup' ? ' (조회 시점 교통 기준)' : ''
+  return [
+    `**${text(place.name)} · ${whenWindow(window)}**`,
+    tonightReason,
+    `**맨눈 관측 유망** ${skyBasis}와 [열린 시야 근거](${sky.site.source})가 있어요. 그 시간엔 달이 지평선 아래고 구름은 최대 약 ${conditions.max_cloud_cover_pct.toFixed(0)}%로 예보됐어요.${fieldLimit}`,
+    `**가는 길${journey.reference_only ? ' · 차량 기준 참고' : ''}** ${when(journey.departure_at)} 출발 · 차량 약 ${duration(journey.driving_seconds)}${traffic} · [차량 길찾기](${journey.maps.driving})`,
+    originLine,
+    journey.viewing_area && `**별 볼 자리** ${text(journey.viewing_area)}`,
+    plan.short_window_note,
+    plan.exit_timing_note && `**관측 종료·출차** ${when(journey.parking_exit_at)}. ${plan.exit_timing_note}`,
+    later && `**기다리면** ${whenWindow(later.window)}에 ${text(later.place.name)}에서 볼 만해요. 편도 차량 이동이 약 ${duration(later.saved_driving_seconds)} 줄어요${later.traffic_basis === 'current_at_lookup' || traffic ? ' (조회 시점 교통 기준)' : ''}.`,
+    plan.forecast_recheck_recommended && '출발 전에 구름과 강수 예보를 다시 확인해 주세요.',
+    `확인한 후보 중${status === 'observe_today' ? ' 오늘' : ''} 차량 이동이 가장 짧아요.${search.incomplete ? ' 일부 후보는 확인을 마치지 못했어요.' : ''}`,
+  ].filter(Boolean).join('\n\n')
+}
+
 export function formatObservationPlan(result) {
   const { plan, search, recheck } = result
   const originLine = result.origin && (result.origin.representative || search?.exclude_origin)
@@ -79,20 +118,21 @@ export function formatObservationPlan(result) {
   if (recheck) {
     const day = kstNight.format(new Date(recheck.observing_night + 'T00:00:00+09:00'))
     return [`**${day} 밤 · ${text(recheck.place.name)}는 예보를 다시 확인할 후보예요.**`,
-      result.reason, originLine, search ? describeSearch(search, recheck.forecast_coverage) : null].filter(Boolean).join('\n\n')
+      result.reason, originLine, search?.parking_only ? parkingSearchSummary(search) :
+        search ? describeSearch(search, recheck.forecast_coverage) : null].filter(Boolean).join('\n\n')
   }
   if (!plan) {
-    return [result.reason, originLine, search ? describeSearch(search) : null].filter(Boolean).join('\n\n')
+    return [result.reason, search?.parking_only ? parkingSearchSummary(search) : search ? describeSearch(search) : null,
+      originLine].filter(Boolean).join('\n\n')
   }
+  if (plan.journey?.parking_only) return formatParkingPlan(result, originLine)
   const { place, journey, conditions, sky_targets: targets, sky_quality: sky } = plan
   const observationTime = kstWithWeekday.format(new Date(plan.observe_at))
   const lines = [`**${sky ? `${when(plan.window.start_at)}~${when(plan.window.end_at)}` : observationTime}, ${text(place.name)}에서 별을 보는 걸 추천해요.**`]
   if (journey && !sky && search.travel_search === 'nearby') {
     lines.push(`확인한 관측 후보 중 가장 가깝고, 차로 약 ${duration(journey.driving_seconds)} 걸려요.${plan.nearby_reason ? ` ${plan.nearby_reason}` : ''}`)
   }
-  if (journey?.parking_only) {
-    lines.push(`확인한 후보 중 차량 이동이 가장 짧아요.${plan.nearby_reason ? ` ${plan.nearby_reason}` : ''}`)
-  } else if (journey && sky) {
+  if (journey && sky) {
     lines.push(`확인한 후보 중 차량과 주차 후 도보를 합친 편도 시간이 가장 짧아요.${plan.nearby_reason ? ` ${plan.nearby_reason}` : ''}`)
   }
   if (result.tonight_reason) lines.push(result.tonight_reason)
@@ -105,16 +145,7 @@ export function formatObservationPlan(result) {
   if (!sky) lines.push(`**관측 조건** 해당 시간 구름 약 ${cloud}%, 강수확률 ${conditions.precipitation_probability_pct.toFixed(0)}% 예보예요. ${sightline}`)
   if (sky?.onsite_access_source) lines.push(`[현장 야간 이용 근거](${sky.onsite_access_source})`)
   if (plan.forecast_recheck_recommended) lines.push('먼 날짜의 예보이므로 출발 전에 구름과 강수 조건을 다시 확인해 주세요.')
-  if (journey?.parking_only) {
-    const { parking, site, entry, exit } = journey.night_access_sources
-    lines.push(`**가는 길${journey.reference_only ? ' · 차량 기준 참고' : ''}** ${when(journey.departure_at)} 출발 · 차량 약 ${duration(journey.driving_seconds)} · ${text(journey.parking.name)}에 ${when(journey.arrival_at)} 도착 예상.`)
-    lines.push(`[차량 길찾기](${journey.maps.driving}) · [주차 위치](${journey.maps.parking})`)
-    if (journey.viewing_area) lines.push(`**별 볼 자리** ${text(journey.viewing_area)}`)
-    lines.push(`**관측 종료·출차** ${when(journey.parking_exit_at)} 관측 종료 후 출차 예정. [귀가 차량 길찾기](${journey.maps.return_driving})`)
-    const accessLinks = [[parking, '야간 주차'], [site, '현장 이용'], [entry, '진입 시간'], [exit, '출차 시간']]
-    lines.push(accessLinks.filter(([url]) => url).map(([url, label]) => `[${label} 근거](${url})`).join(' · '))
-    if (journey.traffic_basis === 'current_at_lookup') lines.push('차량 예상 시간은 조회 시점의 교통 기준이에요.')
-  } else if (journey) {
+  if (journey) {
     lines.push(`**가는 길${journey.reference_only ? ' · 차량 기준 참고' : ''}** ${when(journey.departure_at)} 출발 · 차량 약 ${duration(journey.driving_seconds)} · ${text(journey.parking.name)}에 주차 · 도보 약 ${duration(journey.walking_seconds)} · ${when(journey.arrival_at)} 도착 예상.`)
     lines.push(`[차량 길찾기](${journey.maps.driving}) · [주차 위치](${journey.maps.parking}) · [카카오 도보 길찾기](${journey.maps.walking}) · [관측 지점](${journey.maps.observation})`)
     if (journey.parking_return_at) lines.push(`**돌아오는 길** ${when(journey.observation_end_at)} 관측 종료 · 도보 약 ${duration(journey.return_walking_seconds)} · ${when(journey.parking_return_at)} 주차장 복귀 및 출차 가능 시간 추정. 대기 시간은 포함하지 않았어요. [귀가 차량 길찾기](${journey.maps.return_driving})`)

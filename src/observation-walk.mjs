@@ -230,17 +230,38 @@ function offMappedVehicleArea(point,g) {
   }
   return true
 }
-function parkingAccessible(tags) {
+function surfaceParkingAccessible(tags) {
   const publicAccess = ['yes','designated','permissive','public']
   return [tags.access,tags.foot,tags.vehicle,tags.motor_vehicle,tags.motorcar].every(v=>!v || publicAccess.includes(v)) &&
     !Object.keys(tags).some(k=>k.endsWith(':conditional')) &&
-    (!tags.opening_hours || tags.opening_hours==='24/7') &&
     (!tags['access:night'] || tags['access:night']==='yes') &&
     (!tags.seasonal || tags.seasonal==='no') && (!tags.locked || tags.locked==='no') &&
     (!tags.parking || ['surface','street_side','layby'].includes(tags.parking)) &&
     (!tags.indoor || tags.indoor==='no') && (!tags.building || tags.building==='no') &&
     (!tags.covered || tags.covered==='no') && (!tags.level || tags.level==='0') &&
     (!tags.location || tags.location==='surface' || tags.location==='overground')
+}
+
+function parkingAccessible(tags) {
+  return surfaceParkingAccessible(tags) && (!tags.opening_hours || tags.opening_hours==='24/7')
+}
+
+// Read only the parking feature from the packaged map tiles. This needs no
+// pedestrian network, nor a path between the parking area and a viewpoint.
+export function mappedParkingAt(parking, at) {
+  const data = open()
+  if (unavailable(data?.metadata, at, [parking])) return null
+  const id = /^https:\/\/www\.openstreetmap\.org\/(node\/\d+|way\/\d+)\/?$/.exec(parking.url ?? '')?.[1]
+  if (!id) return null
+  try {
+    const lot = tileRows(Math.floor(parking.lng * 100), Math.floor(parking.lat * 100))
+      .find(row => row[0] === 'p' && row[1] === id)
+    if (!lot) return null
+    const tags = lot[2]
+    return { accessible: surfaceParkingAccessible(tags) && !['street_side', 'layby'].includes(tags.parking),
+      openingHours: tags.opening_hours, checkedDate: new Date(Date.parse(data.metadata.osm_base) + 32_400_000).toISOString().slice(0, 10),
+      contains: point => valid(point) && inParking(point, lot) }
+  } catch { return null }
 }
 
 // Binary min-heap for distance-ordered expansion within the queried tiles.

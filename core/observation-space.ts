@@ -103,6 +103,19 @@ function nearbyMappedParking(point: Coordinates, elements: OsmElement[], radius:
   return nearby
 }
 
+export function mappedParkingBetween(origin: Coordinates, elements: OsmElement[], outer: number, inner: number) {
+  return nearbyMappedParking(origin, elements, outer).flatMap(element => {
+    const point = at(element)
+    const tags = element.tags ?? {}
+    if (!point || tags.parking === 'layby' || tags.covered === 'yes' || tags.indoor === 'yes' ||
+        tags.building && tags.building !== 'no') return []
+    const distance = haversineMeters(origin, point)
+    if (distance > outer || inner > 0 && distance <= inner) return []
+    return [{ ...point, name: tags['name:ko'] || tags.name || '지도 등록 주차장',
+      kind: 'parking', url: osmUrl(element) }]
+  })
+}
+
 export function observationAmenities(point: Coordinates, elements: OsmElement[] | null, lodging: OsmElement[] | null,
   parkingRadius = 500, lodgingRadius = 5000) {
   const collect = (objects: OsmElement[], boundary: number) => objects.flatMap(e => {

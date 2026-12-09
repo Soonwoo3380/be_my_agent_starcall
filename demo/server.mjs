@@ -20,8 +20,8 @@ export function readRun(body) {
   if (!result && !(typeof answer === 'string' && answer.trim())) {
     throw new Error('Agent response did not contain an answer')
   }
-  const { status, reason, tonight_reason, plan, search } = result ?? {}
-  return { answer, observation: result ? { status, reason, tonight_reason, plan, search } : null }
+  const { status, reason, tonight_reason, plan, search, recheck } = result ?? {}
+  return { answer, observation: result ? { status, reason, tonight_reason, plan, search, recheck } : null }
 }
 
 function json(response, status, value) {

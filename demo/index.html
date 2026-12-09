@@ -19,7 +19,7 @@
       <form class="request panel" id="observation-form">
         <label for="prompt">어디에서 별을 보고 싶나요?</label>
         <p id="prompt-hint">지역을 입력하거나 현재 위치를 사용하세요.</p>
-        <textarea id="prompt" aria-describedby="prompt-hint" name="prompt" rows="6" maxlength="2000" required>경북대 근처에서 별 볼 수 있는 곳 찾아줘.</textarea>
+        <textarea id="prompt" aria-describedby="prompt-hint" name="prompt" rows="6" maxlength="2000" placeholder="출발할 지역을 넣어 주세요. 예를 들어, 전주에서 차 세우고 바로 별 볼 수 있는 곳 찾아줘." required></textarea>
         <div class="location-controls">
           <button id="locate" class="location-button" type="button">현재 위치 사용</button>
           <button id="clear-location" class="location-button" type="button" hidden>해제</button>
@@ -33,7 +33,7 @@
         <div class="empty panel">
           <span class="empty-icon" aria-hidden="true">✧</span>
           <h2>관측 계획</h2>
-          <p>별 보기 좋은 날짜와 장소를 찾아요.</p>
+          <p>별 보기 좋은 밤과 바로 갈 수 있는 주차장을 찾아요.</p>
         </div>
       </section>
     </div>

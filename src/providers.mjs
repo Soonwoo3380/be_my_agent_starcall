@@ -1,17 +1,20 @@
-import {observationWalk, nearbyWalkObservation, observationWalkCoverage} from './observation-walk.mjs'
+import {observationWalk, nearbyWalkObservation, observationWalkCoverage, mappedParkingAt} from './observation-walk.mjs'
 import {regionalData,nearbyFacilityAccess} from './regional-data.mjs'
 import {forecastPlanLifetimeMs} from '../core/observation-window.ts'
 import { localLighting } from './local-light.mjs'
 import { createKakaoMaps, kakaoLocalUrl, kakaoRoutingUrl } from './kakao-maps.mjs'
 import { haversineMeters, loadCandidates } from '../core/discovery.ts'
-import { nearbyName, observationAmenities, observationSpace } from '../core/observation-space.ts'
+import { mappedParkingBetween, nearbyName, observationAmenities, observationSpace } from '../core/observation-space.ts'
 import { loadNightlights, locationResponses, providers, providerUrl, readLatestNightlights, requestJson } from '../core/data-client.ts'
 import { observingFacilities } from '../core/observing-facilities.ts'
 import { readLandBoundary, readLodging, readSnapshot } from './osm-snapshot.mjs'
 import { observingNaturalSpots } from '../core/observing-natural-spots.ts'
 import publishedNightRoutes from '../data/published-night-routes.json' with { type: 'json' }
 import nakedEyeSites from '../data/naked-eye-sites.json' with { type: 'json' }
-import { baseForecastDays, extendedForecastDays, weatherFields } from './observation-horizon.mjs'
+import parkingObservationSites from '../data/parking-observation-sites.json' with { type: 'json' }
+import viewpointHours from '../data/parking-viewpoint-hours.json' with { type: 'json' }
+import { mappedDailyAccess } from './parking-observation.mjs'
+import { baseForecastDays, extendedForecastDays, recheckForecastDays, weatherFields } from './observation-horizon.mjs'
 
 export { weatherFields }
 export const airFields = { pm2_5: 'μg/m³', pm10: 'μg/m³' }
@@ -115,8 +118,8 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
   // Aborted requests and missing hourly rows are never shared across callers.
   const forecastCache = new Map()
   async function forecasts(points, signal, { forecastDays = baseForecastDays } = {}) {
-    if (forecastDays !== baseForecastDays && forecastDays !== extendedForecastDays) {
-      throw new RangeError('관측 예보 기간은 4일 또는 7일이어야 합니다.')
+    if (![baseForecastDays, extendedForecastDays, recheckForecastDays].includes(forecastDays)) {
+      throw new RangeError('관측 예보 기간은 4일, 7일 또는 14일이어야 합니다.')
     }
     const now = clock()
     const day = new Date(now + 9 * hourMs).toISOString().slice(0, 10)
@@ -195,8 +198,51 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
   return {
     resolve, conditions, forecasts, regionalData, route, space, amenities, localLighting,
     observationWalk, nearbyWalkObservation, observationWalkCoverage,
-    nakedEyeCandidates(origin, radius) {
-      return nakedEyeSites.filter(site => haversineMeters(origin, site.observationCoordinates) <= radius)
+    parkingGeometry: mappedParkingAt,
+    async parkingRegionForecasts(points, forecastDays, signal) {
+      try {
+        const rows = await forecast(points, providers.weather, weatherFields, signal, forecastDays)
+        return rows.map(value => ({ weather: { value } }))
+      } catch (error) {
+        signal.throwIfAborted()
+        return []
+      }
+    },
+    async parkingCandidates(origin, radius, innerRadius, signal) {
+      const snapshot = await snapshotLoader().catch(() => null)
+      signal.throwIfAborted()
+      const named = loadCandidates(origin, radius, snapshot?.elements ?? null,
+        { requireMappedParking: true, innerRadiusMeters: innerRadius, byParkingDistance: true })
+      const inRing = parking => {
+        const distance = haversineMeters(origin, parking)
+        return distance <= radius && (innerRadius === 0 || distance > innerRadius)
+      }
+      const published = parkingObservationSites.filter(row => inRing(row.parking))
+      const publishedIds = new Set(published.map(row => row.parking.url))
+      const byParking = new Map(published.map(row => [row.parking.url, row]))
+      const mapDate = new Date(Date.parse(viewpointHours.osm_base) + 9 * hourMs).toISOString().slice(0, 10)
+      const publicAccess = ['yes', 'public', 'designated', 'permissive']
+      for (const place of named.candidates) {
+        const parking = place.vehicleDestination
+        const existing = byParking.get(parking.url)
+        if (!parking.url || !inRing(parking) || publishedIds.has(parking.url) || existing?.site?.access) continue
+        const point = place.observationCoordinates
+        const id = place.osmUrl.slice('https://www.openstreetmap.org/'.length)
+        const tags = snapshot?.osm_base === viewpointHours.osm_base ? viewpointHours.viewpoints[id] : null
+        const publicOutdoorView = tags && [tags.access, tags.foot].every(value => !value || publicAccess.includes(value)) &&
+          !tags.conditional && (!tags['access:night'] || tags['access:night'] === 'yes') &&
+          [tags.seasonal, tags.locked, tags.indoor, tags.covered, tags.building].every(value => !value || value === 'no')
+        const view = place.outdoorView && publicOutdoorView && mappedParkingAt(parking, clock())?.contains(point)
+        const access = view ? mappedDailyAccess(place.osmUrl, tags.opening_hours, mapDate) : null
+        const site = view ? { same_site: true, source: place.osmUrl,
+          ...(access ? { access } : !tags.opening_hours ? { map_point: point } : {}) } : null
+        if (!existing?.site || access) byParking.set(parking.url, { parking, site })
+      }
+      for (const parking of mappedParkingBetween(origin, snapshot?.elements ?? [], radius, innerRadius)) {
+        if (!byParking.has(parking.url)) byParking.set(parking.url, { parking })
+      }
+      return { candidates: [...byParking.values()], incomplete: named.inRangeCount > named.candidates.length,
+        available: Boolean(snapshot) }
     },
     nakedEyeEvidence(point) {
       return nakedEyeSites.find(({ observationCoordinates: site }) =>

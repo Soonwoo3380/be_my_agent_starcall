@@ -84,3 +84,33 @@ python tools/build-walk.py south-korea-261201.osm.pbf data/kr-walk-tiles
 기존 VIIRS는 같은 연도·단위로 비교할 수 있는 지역 광해 자료로 선별 순서에 활용합니다. 지상 값이나 볼 수 있는 별 수는 추정하지 않습니다. 전국에서 재사용·배포할 수 있는 천정 하늘 밝기 모델 자료는 아직 적용하지 않았습니다. [VIIRS 자료 명세](https://eogdata.mines.edu/products/vnl/index.html)
 
 2026-12-09 KST에 Globe at Night의 2015~2025년 공개 CSV를 확인했습니다. 경북대 대구캠퍼스 반경 약 80km에 해당하는 124건 중 맨눈 한계등급 +6 이상은 2건이었습니다. 두 기록 모두 구름이 있었고, 해당 지점의 열린 시야와 야간 왕복 접근을 함께 확인할 자료가 부족해 추천 근거로 등록하지 않았습니다. [NSF NOIRLab Globe at Night 공개 관측 자료](https://globeatnight.org/maps-data/)
+
+### 대구 출발 후보 재조사
+
+2026-12-09 KST에 아래 공개 자료를 대조했습니다. 경상북도 제2차 빛공해 방지계획의 검색 가능한 본문에는 SQM 장비 설명이 있으나, 이 조사에서 사용할 관측지별 측정 좌표와 값을 확보하지 못했습니다. 두 곳 모두 추천 등록에 필요한 근거를 더 확보해야 합니다. [경상북도 방지계획 보고서](https://www.gb.go.kr/Common/board_egov/download.jsp?B_STEP=514748700&B_ORDER=2)
+
+| 조사 후보 | 확인된 자료 | 추가로 필요한 근거 |
+|---|---|---|
+| 합천 황매산 정상주차장 일대 | 정부 정책주간지에 정상주차장 24시간 운영과 야간 탐방 동선이 소개됩니다. | 별을 보는 정확한 좌표의 지상 SQM·맨눈 한계등급 또는 해당 좌표에 적용 가능한 검증된 하늘 밝기 모델, 시야와 직접광 자료, 주차장 진입점에서 그 지점까지 이어지는 왕복 보행 검증. |
+| 영천 보현산 일대 | 영천시는 연구 천문대의 주간 공개와 천문과학관의 야간 프로그램을 따로 안내합니다. | 연구시설과 별개인 공개 맨눈 관측 지점의 밝기와 시야 자료, 해당 주차장·보행로의 출입 및 출차 증거. |
+
+[황매산 공개 주차·탐방 안내](https://gonggam.korea.kr/newsContentView.es?mid=a12503000000&news_id=fe6002e5-b302-465a-8ef1-c36a29c48d64) · [영천시 보현산 FAQ](https://www.yc.go.kr/tour/contents.do?mId=0605000000)
+
+## 주차장 맨눈 관측
+
+`parking-observation-sites.json`에는 실제 주차장의 지도 식별자·좌표와 같은 부지의 시야, 운영 또는 통제 근거를 연결합니다. OSM 원본에서 이미 추출한 권역별 SQLite의 주차장 레코드만 읽어 차량 경로의 도로 끝점과 대조합니다. 장소 이름이 같거나 좌표가 가깝다는 이유로 주차장 진입을 확인했다고 처리하지 않습니다. OSM에서 같은 주차 구역 안에 있는 것으로 확인된 개방 전망 지점도 후보로 조사합니다. 주차장 위치와 개방 표기만 있고 같은 부지에서 바로 볼 수 있다는 근거가 없는 곳은 보류합니다.
+
+- **거린사슴전망대 주차장(제주 서귀포).** 2026-12-09 KST에 제주관광공사가 같은 부지의 전망대 야간 이용과 간이매점 앞 주차를 함께 안내하는 것을 확인했습니다. 주차장과 전망 지점은 전국 OSM 원본에서 약 7m 떨어져 있습니다. 별도 주차 운영 및 출차 시간의 근거를 확보하지 못해 방문 추천은 보류합니다. 해당 주차장 일대의 지상 하늘 밝기 실측은 없습니다. [제주관광공사 야간 안내](https://www.visitjeju.net/kr/detail/view?contentsid=CNTS_200000000013886) · [주차장](https://www.openstreetmap.org/way/375163861) · [전망 지점](https://www.openstreetmap.org/node/3785584607)
+- **육백마지기 상부 주차장(강원 평창).** 평창군 관광 안내는 주차장에서 이동 없이 트인 풍경을 볼 수 있다고 설명합니다. 별도의 동절기 공고에 따라 2026-11-30부터 2027-04-01까지 주차장 폐쇄를 적용합니다. 이 기간 밖의 야간 주차 운영시간은 아직 확인하지 못했습니다. [평창군 관광 안내](https://tour.pc.go.kr/Home/H20000/H20100/H20101/html) · [동절기 운영 공고](https://pc.go.kr/portal/government/government-notification?noticeMgrNo=42810) · [주차장](https://www.openstreetmap.org/way/1530261287)
+
+주변 야간광을 먼저 비교하고 해당 주차장의 예보와 현장 공개 근거를 함께 봅니다. 실측이 없는 유망 주차장에는 기존 관측 점수 정책의 밝은 야간광 참고값을 선별에 재사용합니다. 월간 자료는 관측·주변 샘플·최신성 정책을 적용하며, 연간 자료를 쓸 때는 양수인 중앙 픽셀과 누락 없는 3×3 범위가 있어야 합니다. 이 기준은 밝은 조명의 영향을 받을 수 있는 후보를 거르는 제품 기준입니다. 하늘 밝기나 실제 별 가시성으로 환산하지 않습니다.
+
+**황매산 정상주차장(경남 합천).** 2026-12-09 KST에 24시간 주차 운영, 무인정산 출차, 정상주차장에서의 별 관측과 주변 유도등에 관한 공개 자료를 대조했습니다. 별 볼 자리는 같은 공개 자료에 명시된 정상주차장 부지 자체입니다. 관광휴게소와 전망데크의 운영시간은 적용하지 않습니다. OSM 주차장 표면에서 차량 경로 도착점을 확인하도록 등록했습니다. 당일 도로 통제와 현장 맨눈 가시성은 미확인입니다. [24시간 운영 및 무인 출차](https://www.gne.go.kr/magazine/user/bbs/BD_selectBbs.do?q_bbsDocNo=2559308&q_bbsSn=1392) · [정상주차장 주변 야간 관측과 유도등](https://www.shop.or.kr/bbs/board.php?bo_table=news&page=857&wr_id=11366) · [관광안내소와 정상주차장](https://access.visitkorea.or.kr/opentour/detail.do?cotId=91c5c6c1-3fbd-48a8-ae6e-12c5d942b392) · [주차장](https://www.openstreetmap.org/way/1216965800)
+
+전망 지점의 운영시간·출입 제한을 담은 `parking-viewpoint-hours.json`은 위와 동일한 전국 Geofabrik PBF와 복제 시각을 사용합니다. © OpenStreetMap contributors, [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)입니다. 복제 시각이 일치하는 자료에서만 운영 태그를 적용합니다. 함께 조회한 주차장과 전망 지점의 운영 근거는 각각 판정합니다.
+
+```sh
+python tools/extract-parking-viewpoints.py south-korea-261201.osm.pbf data/parking-viewpoint-hours.json \
+  --md5 b23bc2ac06625e859820c5b1f757c39d \
+  --source https://download.geofabrik.de/asia/south-korea-261201.osm.pbf
+```

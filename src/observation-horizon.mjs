@@ -1,5 +1,6 @@
 export const baseForecastDays = 4
 export const extendedForecastDays = 7
+export const recheckForecastDays = 14
 export const weatherFields = {
   cloud_cover: '%', weather_code: 'wmo code', precipitation_probability: '%',
   precipitation: 'mm', visibility: 'm',
@@ -29,17 +30,27 @@ export function observationForecastWindow(now, start, exact, observeUntil) {
 }
 
 export function usableWeatherCoverage(row) {
+  const ranges = completeWeatherRanges(row)
+  return ranges.length ? { start: ranges[0].start, end: ranges.at(-1).end } : null
+}
+
+export function completeWeatherRanges(row) {
   const weather = row?.weather?.value
-  if (!Array.isArray(weather?.time)) return null
-  let start = Infinity, end = -Infinity
+  if (!Array.isArray(weather?.time)) return []
+  const complete = new Set()
   weather.time.forEach((time, i) => {
     if (!requiredWeather.every(key => Number.isFinite(weather[key]?.[i]))) return
     const at = Date.parse(time + '+09:00')
     if (!Number.isFinite(at)) return
-    start = Math.min(start, at)
-    end = Math.max(end, at)
+    complete.add(at)
   })
-  return start <= end ? { start, end } : null
+  const ranges = []
+  for (const at of [...complete].sort((a, b) => a - b)) {
+    const previous = ranges.at(-1)
+    if (previous && previous.end + hourMs === at) previous.end = at
+    else ranges.push({ start: at, end: at })
+  }
+  return ranges
 }
 
 // Reuse only missing samples from the same request's 4-day lookup. A finite

@@ -1,0 +1,67 @@
+[
+  {
+    "parking": {
+      "name": "거린사슴전망대 주차장",
+      "kind": "parking",
+      "lat": 33.30739065,
+      "lng": 126.4544826,
+      "url": "https://www.openstreetmap.org/way/375163861"
+    },
+    "site": {
+      "same_site": true,
+      "viewing_area": "간이매점 옆 공개 전망 공간",
+      "source": "https://www.visitjeju.net/kr/detail/view?contentsid=CNTS_200000000013886",
+      "scope": "제주관광공사가 매점 앞 주차와 바로 옆 공개 전망대의 야간 맨눈 관측을 함께 안내한다. 전망 지점은 OSM node/3785584607이며 주차장 대표점에서 직선 약 7m다. 차량 진입 구간이나 오름 등산로는 관측 위치로 사용하지 않는다."
+    }
+  },
+  {
+    "parking": {
+      "name": "육백마지기 상부 주차장",
+      "kind": "parking",
+      "lat": 37.40868985,
+      "lng": 128.51041005,
+      "url": "https://www.openstreetmap.org/way/1530261287"
+    },
+    "site": {
+      "same_site": true,
+      "source": "https://tour.pc.go.kr/Home/H20000/H20100/H20101/html",
+      "scope": "평창군이 주차장 일대의 열린 시야와 밤하늘을 설명한다. 야간 주차 운영시간은 별도 확인이 필요하다."
+    },
+    "closure": {
+      "from": "2026-11-30T00:00:00+09:00",
+      "through": "2027-04-01T23:59:59+09:00",
+      "source": "https://pc.go.kr/portal/government/government-notification?noticeMgrNo=42810"
+    }
+  },
+  {
+    "parking": {
+      "name": "황매산 정상주차장",
+      "kind": "parking",
+      "lat": 35.4816774,
+      "lng": 127.9824555,
+      "url": "https://www.openstreetmap.org/way/1216965800"
+    },
+    "site": {
+      "same_site": true,
+      "viewing_area": "정상주차장 부지 안 시야가 트인 곳",
+      "source": "https://www.shop.or.kr/bbs/board.php?bo_table=news&page=857&wr_id=11366",
+      "scope": "합천군을 인용한 안내에 별을 볼 수 있는 지점으로 정상주차장 자체가 나오고, 같은 자료에 24시간 차량 진입과 무인정산 출차가 명시된다. 야간 유도등은 일몰부터 22시까지만 운영된다. 관광휴게소 안이나 전망데크의 별도 개방시간은 적용하지 않는다.",
+      "access": {
+        "source": "https://www.shop.or.kr/bbs/board.php?bo_table=news&page=857&wr_id=11366",
+        "hours": {
+          "checked_date_kst": "2026-12-09",
+          "always_open": true
+        }
+      }
+    },
+    "access": {
+      "parking": {
+        "source": "https://www.gne.go.kr/magazine/user/bbs/BD_selectBbs.do?q_bbsDocNo=2559308&q_bbsSn=1392",
+        "hours": {
+          "checked_date_kst": "2026-12-09",
+          "always_open": true
+        }
+      }
+    }
+  }
+]

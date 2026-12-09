@@ -3,12 +3,13 @@ import { observingFacilities } from './observing-facilities.ts'
 import { observingNaturalSpots } from './observing-natural-spots.ts'
 
 export type Coordinates = { lat: number; lng: number }
-export type VehicleDestination = Coordinates & { name: string; kind: 'parking' | 'facility' }
+export type VehicleDestination = Coordinates & { name: string; kind: 'parking' | 'facility'; url?: string }
 type Candidate = {
   name: string; kind: string; lat: number; lng: number; osmUrl: string; sourceLabel: string; address?: string; sourceNote: string
   sourceLinks?: { label: string; url: string }[]; parkingName: string; parkingDistanceMeters: number | null; parkingFee: string | null
   parkingAccess: string; observationCoordinates: Coordinates; vehicleDestination: VehicleDestination
   directDistanceMeters: number; facility: boolean; catalogue: boolean
+  outdoorView?: boolean
 }
 export type OsmElement = { type: 'node' | 'way' | 'relation'; id: number; lat?: number; lon?: number; center?: { lat: number; lon: number }; tags?: Record<string, string> }
 type Place = Coordinates & { element: OsmElement; tags: Record<string, string> }
@@ -79,7 +80,8 @@ function naturalCandidates(origin: Coordinates): Candidate[] {
     const distance = haversineMeters(origin, p.parking)
     return [{
       name: p.name, kind: p.kind, ...observationCoordinates, observationCoordinates,
-      vehicleDestination: { lat: p.parking.lat, lng: p.parking.lng, name: `${p.name} · ${p.parking.name}`, kind: 'parking' as const },
+      vehicleDestination: { lat: p.parking.lat, lng: p.parking.lng, name: `${p.name} · ${p.parking.name}`, kind: 'parking' as const,
+        url: p.parking.osmUrl },
       osmUrl: p.observation.osmUrl, sourceLabel: '관측 위치 · © OpenStreetMap contributors',
       sourceLinks: [{ label: '주차 위치 · © OpenStreetMap contributors', url: p.parking.osmUrl }, ...p.sources],
       address: p.address,
@@ -142,7 +144,8 @@ function discover(elements: OsmElement[], origin: Coordinates, radius: number, c
     const distance = haversineMeters(origin, parking.lot)
     return [{
       name: nameOf(spot, kind), kind, ...observationCoordinates, observationCoordinates,
-      vehicleDestination: { lat: parking.lot.lat, lng: parking.lot.lng, name: `${nameOf(spot, kind)} · ${parkingName}`, kind: 'parking' },
+      vehicleDestination: { lat: parking.lot.lat, lng: parking.lot.lng, name: `${nameOf(spot, kind)} · ${parkingName}`, kind: 'parking',
+        url: `https://www.openstreetmap.org/${parking.lot.element.type}/${parking.lot.element.id}` },
       osmUrl: `https://www.openstreetmap.org/${spot.element.type}/${spot.element.id}`, sourceLabel: '© OpenStreetMap contributors',
       sourceNote: '관측 지점과 주차장은 지도 등록 지점·영역 대표 좌표입니다. 실제 개방된 하늘·주차장 입구·연결 보행로·야간 이용은 미확인입니다.',
       parkingName, parkingDistanceMeters: Math.round(parking.distance),
@@ -150,6 +153,8 @@ function discover(elements: OsmElement[], origin: Coordinates, radius: number, c
       parkingAccess: '지도 등록 주차장 · 야간 이용 미확인',
       directDistanceMeters: distance,
       facility: kind === '천문 시설', catalogue: false,
+      outdoorView: kind === '전망 지점' && spot.tags.indoor !== 'yes' && spot.tags.covered !== 'yes' &&
+        (!spot.tags.building || spot.tags.building === 'no'),
     }]
   })
 }
@@ -157,7 +162,7 @@ function discover(elements: OsmElement[], origin: Coordinates, radius: number, c
 
 export function loadCandidates(
   origin: Coordinates, radiusMeters: number, elements: OsmElement[] | null,
-  options: { kinds?: string[]; requireMappedParking?: boolean; innerRadiusMeters?: number } = {},
+  options: { kinds?: string[]; requireMappedParking?: boolean; innerRadiusMeters?: number; byParkingDistance?: boolean } = {},
 ) {
   const candidates = [...offlineCandidates(origin), ...naturalCandidates(origin)]
   const counts: Record<string, number> = {}
@@ -177,8 +182,10 @@ export function loadCandidates(
     }
   }
   const inRange = candidates.filter(c => {
-    const distance = options.innerRadiusMeters === undefined ? c.directDistanceMeters : haversineMeters(origin, c.observationCoordinates)
-    return distance <= radiusMeters && (options.innerRadiusMeters === undefined || distance > options.innerRadiusMeters) &&
+    const distance = options.byParkingDistance || options.innerRadiusMeters === undefined ? c.directDistanceMeters :
+      haversineMeters(origin, c.observationCoordinates)
+    const inner = options.innerRadiusMeters ?? 0
+    return distance <= radiusMeters && (inner === 0 && options.byParkingDistance || options.innerRadiusMeters === undefined || distance > inner) &&
       (!options.kinds || options.kinds.includes(c.kind)) &&
       (!options.requireMappedParking || c.vehicleDestination.kind === 'parking')
   })

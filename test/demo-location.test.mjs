@@ -113,3 +113,99 @@ test('a tool response renders the reason for the dark observing site before opti
   const rendered = get('#result').textContent
   assert.match(rendered, /합성 야외 관측지.*별이 많이 보일 만한 이유.*지상 SQM 21.45.*찾아볼 별과 행성.*카펠라/s)
 })
+
+
+test('the demo shows an extended forecast as a night to recheck and omits directions', async () => {
+  const script = await readFile(new URL('../demo/app.js', import.meta.url), 'utf8')
+  const elements = new Map()
+  const get = selector => {
+    if (!elements.has(selector)) elements.set(selector, new Element())
+    return elements.get(selector)
+  }
+  const structured = {
+    status: 'no_plan', reason: '7일 안에 관측할 만한 계획을 찾지 못했어요.',
+    recheck: { place: { name: '합성 야외 관측지' }, observing_night: '2026-12-17', forecast_coverage: [
+      { start_at: '2026-12-15T06:00:00+09:00', end_at: '2026-12-17T20:00:00+09:00' },
+      { start_at: '2026-12-17T22:00:00+09:00', end_at: '2026-12-21T23:00:00+09:00' },
+    ] },
+    search: { start_at: '2026-12-15T06:00:00+09:00', end_at: '2026-12-21T23:00:00+09:00',
+      forecast_checked_to: '2026-12-21T23:00:00+09:00', forecast_days: 14 },
+  }
+  const data = { outputs: [{ outputs: [{ results: { message: { text: '로컬 고정 응답', data: {
+    content_blocks: [{ contents: [{ name: 'plan_stargazing', output: { structured_content: structured } }] }],
+  } } } }] }] }
+  get('#prompt').value = question
+  runInNewContext(script, { document: { querySelector: get, createElement: () => new Element() },
+    navigator: {}, fetch: async () => Response.json(readRun(data)) })
+  await get('#observation-form').fire('submit')
+  const rendered = get('#result').textContent
+  assert.match(rendered, /예보를 다시 확인할 밤.*12월 17일.*합성 야외 관측지/s)
+  assert.match(rendered, /확보한 예보의 마지막 시각/)
+  assert.match(rendered, /선택한 장소에서 확보한 예보.*12월 17일.*12월 17일/s)
+  assert.doesNotMatch(rendered, /차량 이동 없음|길찾기|출발 시각/)
+})
+
+test('the public parking record reaches the demo with the date and no walking instructions', async t => {
+  const { createProviders } = await import('../src/providers.mjs')
+  const { createServer } = await import('../src/server.mjs')
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
+  const clock = () => Date.parse('2026-12-09T18:00:00+09:00')
+  const backing = createProviders({ clock, env: {} })
+  const origin = { lat: 35.435, lng: 127.95, label: '시연용 출발 좌표' }
+  const calls = []
+  const mcp = createServer({ clock, providers: { ...backing,
+    async parkingRegionForecasts() { return [] },
+    async forecasts(points, _, { forecastDays }) {
+      calls.push(forecastDays)
+      const time = Array.from({ length: forecastDays * 24 }, (_, i) =>
+        new Date(Date.UTC(2026, 11, 9, i)).toISOString().slice(0, 16))
+      return points.map(() => ({ weather: { status: 'available', value: { time, cloud_cover: time.map(() => 8),
+        weather_code: time.map(() => 0), precipitation: time.map(() => 0),
+        precipitation_probability: time.map(() => 5), visibility: time.map(() => 25_000) } } }))
+    },
+    async route(_, parking) {
+      assert.equal(parking.url, 'https://www.openstreetmap.org/way/1216965800')
+      return { status: 'route_found', duration_seconds: 16 * 60, road_endpoint: parking }
+    },
+  } })
+  const client = new Client({ name: 'parking-demo-test', version: '1' })
+  const [local, remote] = InMemoryTransport.createLinkedPair()
+  t.after(async () => { await client.close(); await mcp.close() })
+  await mcp.connect(remote)
+  await client.connect(local)
+  const response = await client.callTool({ name: 'plan_stargazing', arguments: {
+    origin, viewing_goal: 'naked_eye_sky', search_radius_km: 10,
+  } })
+  assert.notEqual(response.isError, true)
+  const structured = response.structuredContent
+  assert.equal(structured.status, 'observe_today')
+  assert.equal(structured.plan.place.name, '황매산 정상주차장')
+  assert.equal(structured.plan.sky_quality.status, 'promising_parking_sky')
+  assert.equal(structured.plan.observing_night, '2026-12-09')
+  assert.deepEqual(calls, [4])
+  const body = { outputs: [{ outputs: [{ results: { message: { text: response.content[0].text, data: {
+    content_blocks: [{ contents: [{ name: 'plan_stargazing', output: { structured_content: structured } }] }],
+  } } } }] }] }
+  const demo = createDemoServer({ apiKey: 'local-test-only', fetchAgent: async () => Response.json(body) })
+  const elements = new Map()
+  const get = selector => {
+    if (!elements.has(selector)) elements.set(selector, new Element())
+    return elements.get(selector)
+  }
+  get('#prompt').value = question
+  const script = await readFile(new URL('../demo/app.js', import.meta.url), 'utf8')
+  runInNewContext(script, { document: { querySelector: get, createElement: () => new Element() },
+    fetch: async (_, options) => {
+      const [status, reply] = await submitToServer(demo, JSON.parse(options.body))
+      return Response.json(reply, { status })
+    } })
+  await get('#observation-form').fire('submit')
+  const text = get('#result').textContent
+  assert.match(text, /12월 9일/)
+  assert.match(text, /황매산 정상주차장/)
+  assert.match(text, /맨눈 관측 유망/)
+  assert.match(text, /관측 종료·출차 예상/)
+  assert.doesNotMatch(text, /도보|보행/)
+  t.diagnostic(`공개 지도·안내와 고정 예보·차량 경로 → ${structured.plan.place.name}, ${structured.plan.window.start_at}~${structured.plan.window.end_at}`)
+})

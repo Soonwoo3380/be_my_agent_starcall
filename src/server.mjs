@@ -23,7 +23,7 @@ const outputBase = {
 const toolSpecs = {
   plan_stargazing: {
     title: '별 관측 계획 한 번에 찾기',
-    description: '“경북대 근처에서 별 볼 수 있는 곳”, “내 위치에서 별 보고 싶어”처럼 일반적인 별 보기 요청은 viewing_goal=naked_eye_sky로 한 번 호출하세요. 장소명이나 동의 후 받은 좌표를 origin에 넣으면 오늘의 어두운 하늘부터 찾아요. 이동 수단이나 운전 한도가 빠져도 호출하세요. 차로 1시간은 travel_mode=car, max_travel_minutes=60입니다. 출발지와 다른 장소를 요청하면 exclude_origin=true입니다. 밝은 별과 천체를 중심으로 묻는 관측 계획은 viewing_goal을 생략해 기존 동작을 이용하세요. 한국어 답변에 나온 하늘과 야간 접근 근거를 보존하세요.',
+    description: '일반적인 별 보기 요청은 viewing_goal=naked_eye_sky로 한 번 호출하세요. 차량 길찾기의 목적지는 그 자리에서 별 보기 유망하고 야간에 이용 가능한 실제 주차장입니다. 오늘 가능한 곳을 우선한 뒤 다른 날을 검토합니다. 장소명이나 동의 후 받은 좌표를 origin에 넣으세요. 운전 한도는 사용자가 지정한 경우에만 보내세요. 8~14일 recheck는 다시 확인할 밤이에요. parking_only 결과에는 도보 경로를 추가하지 마세요. 밝은 별과 천체 중심 계획은 viewing_goal을 생략합니다.',
     input: z.strictObject({ origin: location.optional(),
       viewing_goal: z.literal('naked_eye_sky').optional().describe('일반적인 별 보기 요청에서 별이 많이 보일 만한 넓은 밤하늘을 찾을 때 설정'),
       travel_mode: z.enum(['car', 'walk', 'bicycle', 'transit']).optional(),
@@ -38,7 +38,7 @@ const toolSpecs = {
     }).refine(args => args.observe_at === undefined || args.observe_from === undefined && args.observe_until === undefined,
       '단일 관측 시각과 관측 구간을 함께 입력할 수 없습니다.'),
     output: { origin: shape.optional(), search: shape.optional(), plan: shape.optional(),
-      reason: z.string().optional(), tonight_reason: z.string().optional() },
+      reason: z.string().optional(), tonight_reason: z.string().optional(), recheck: shape.optional() },
     formatAnswer: formatObservationPlan,
   },
   find_nearest_stargazing_spot: {

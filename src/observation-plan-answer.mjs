@@ -20,27 +20,27 @@ const gapLabels = {
 function describeSearch(search) {
   const range = search.end_at ? `${when(search.start_at)}부터 ${when(search.end_at)}까지` : '현재와 요청 시간대를 비교했지만 확인할 예보 구간이 없습니다'
   const drivingSearch = search.max_travel_minutes !== undefined
-  const limits = drivingSearch
-    ? `**탐색 조건** 차량 주행 한도 ${search.max_travel_minutes}분 · 지도 탐색 직선 반경 ${search.radius_meters / 1000}km`
-    : null
+  const area = drivingSearch ? `차량 주행 한도 ${search.max_travel_minutes}분 · 지도 탐색 직선 반경 ${search.radius_meters / 1000}km` : null
+  const limits = [area, search.exclude_origin ? '출발지 제외' : null].filter(Boolean).join(' · ')
   const routes = drivingSearch ? ` · 차량 경로 조회 시도 ${search.driving_routes_checked}건` : ''
   const gaps = search.gaps.map(reason => gapLabels[reason]).filter(Boolean)
   const coverage = search.incomplete ? `탐색 미완료${gaps.length ? ` (${gaps.join(', ')})` : ''}.` : '설정한 조건에 따른 탐색을 마쳤습니다.'
-  return [`**탐색 시간 범위** ${range}`, limits,
+  return [`**탐색 시간 범위** ${range}`, limits ? `**탐색 조건** ${limits}` : null,
     `**확인 내역** 예보 검토 지점 ${search.examined_places}곳${routes}. ${coverage}`].filter(Boolean).join('\n\n')
 }
 
 export function formatObservationPlan(result) {
   const { plan, search } = result
+  const originLine = result.origin && (result.origin.representative || search?.exclude_origin)
+    ? `출발 기준은 ${text(result.origin.name)}입니다.` : null
   if (!plan) {
-    return [result.reason, result.origin?.representative ? `출발 기준은 ${text(result.origin.name)}입니다.` : null,
-      search ? describeSearch(search) : null].filter(Boolean).join('\n\n')
+    return [result.reason, originLine, search ? describeSearch(search) : null].filter(Boolean).join('\n\n')
   }
   const { place, journey, conditions, sky_targets: targets } = plan
   const observationTime = kstWithWeekday.format(new Date(plan.observe_at))
   const lines = [`**${observationTime}, ${text(place.name)}에서 별을 보는 걸 추천해요.**`]
   if (result.tonight_reason) lines.push(result.tonight_reason)
-  if (result.origin?.representative) lines.push(`출발 기준은 ${text(result.origin.name)}입니다.`)
+  if (originLine) lines.push(originLine)
   const cloud = conditions.cloud_cover_pct.toFixed(0)
   lines.push(`**관측 조건** 해당 시간 구름 약 ${cloud}%, 강수확률 ${conditions.precipitation_probability_pct.toFixed(0)}% 예보예요. 현장 시야는 확인되지 않았어요.`)
   if (journey) {

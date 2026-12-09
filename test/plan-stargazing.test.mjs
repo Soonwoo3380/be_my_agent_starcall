@@ -13,6 +13,10 @@ const point = { name: '합성 관측 공원', lat: 35.790, lng: 128.510 }
 const parking = { name: '합성 공원 주차장', kind: 'parking', lat: 35.791, lng: 128.510,
   url: 'https://www.openstreetmap.org/way/100000000' }
 const request = { origin: '경북대 근처', travel_mode: 'car', max_travel_minutes: 60 }
+const suseo = { ...origin, name: '수서역' }
+const suseoRequest = { ...request, origin: suseo.name }
+const awayFromSuseo = { ...suseoRequest, exclude_origin: true }
+const resolveSuseo = async () => suseo
 const endOfTonight = '2026-12-09T06:00'
 
 function fixture({ originCloud = 96, destinationCloud = () => 8, nightAccess = 'mapped_24_7',
@@ -82,6 +86,83 @@ function assertJourney({ answer, result }) {
   assert.ok(answer.includes(targets.primary.name) && answer.includes(targets.primary.direction))
   assert.ok(answer.includes(`${targets.primary.altitude_deg}°`))
 }
+
+test('an explicit destination excludes both the origin alias and a point mapped back to the origin', async t => {
+  const samePoint = { ...origin, name: '수서역 역사' }
+  const remapped = { ...origin, name: '인근 후보', lat: origin.lat + .001 }
+  const { client, calls } = await connect(t, { originCloud: 2 }, {
+    resolve: resolveSuseo,
+    async space() {
+      const grid = [samePoint, remapped, point].map(site => ({ name: site.name, observationCoordinates: site }))
+      return { grid, boundaryAvailable: true, mapAvailable: true }
+    },
+    nearbyWalkObservation({ point: candidate }) { return candidate.lat === remapped.lat ? origin : null },
+  })
+  const output = await plan(client, awayFromSuseo)
+  assert.equal(output.result.origin.name, '수서역')
+  assert.equal(output.result.status, 'observe_today')
+  assert.equal(output.result.search.exclude_origin, true)
+  assert.equal(output.result.search.discovered_places, 2)
+  assert.equal(calls.discover, 1, 'clear conditions at the origin do not skip the requested destination search')
+  assert.equal(calls.route, 1)
+  assert.match(output.answer, /출발 기준은 수서역/)
+  assert.match(output.answer, /차량 주행 한도 60분 · 지도 탐색 직선 반경 60km · 출발지 제외/)
+  assert.ok(decodeURIComponent(output.result.plan.journey.maps.driving).includes('수서역'))
+  assertJourney(output)
+  t.diagnostic(`${JSON.stringify(awayFromSuseo)} → ${output.answer.split('\n')[0]} ${output.result.plan.journey.departure_at} 출발`)
+})
+
+test('a travel allowance alone keeps the origin fallback and shortcut', async t => {
+  const { client, calls } = await connect(t, { originCloud: 2 }, { resolve: resolveSuseo })
+  const { answer, result } = await plan(client, suseoRequest)
+  assert.equal(result.status, 'observe_today')
+  assert.equal(result.plan.place.name, '수서역')
+  assert.equal(result.plan.journey, undefined)
+  assert.equal(result.search.exclude_origin, undefined)
+  assert.equal(calls.discover, 0)
+  assert.match(answer, /^\*\*.*수서역에서 별을 보는 걸 추천/)
+  t.diagnostic(`${JSON.stringify(suseoRequest)} → ${answer.split('\n')[0]}`)
+})
+
+test('a completed away-only search reports the over-limit route and withholds a plan', async t => {
+  const { client } = await connect(t, { originCloud: 2, routeTime: 61 * 60 }, { resolve: resolveSuseo })
+  const { answer, result } = await plan(client, awayFromSuseo)
+  assert.equal(result.status, 'no_plan')
+  assert.equal(result.plan, undefined)
+  assert.equal(result.search.incomplete, false)
+  assert.equal(result.search.driving_routes_over_limit, 1)
+  assert.match(answer, /차량 경로가 모두 주행 한도 60분을 넘어/)
+  assert.match(answer, /탐색을 마쳤습니다/)
+  assert.doesNotMatch(answer, /수서역에서 별을 보는 걸 추천|길찾기/)
+  t.diagnostic(answer.split('\n')[0])
+})
+
+test('away-only search reports incomplete night access without falling back to the origin', async t => {
+  const { client } = await connect(t, { originCloud: 2, nightAccess: 'unverified' }, { resolve: resolveSuseo })
+  const { answer, result } = await plan(client, awayFromSuseo)
+  assert.equal(result.status, 'no_plan')
+  assert.equal(result.plan, undefined)
+  assert.equal(result.search.incomplete, true)
+  assert.deepEqual(result.search.gaps, ['night_access_unverified'])
+  assert.match(answer, /야간 출입과 관측 지점까지의 경로를 확인하지 못했습니다/)
+  assert.match(answer, /탐색 미완료/)
+  assert.doesNotMatch(answer, /수서역에서 별을 보는 걸 추천|길찾기/)
+  t.diagnostic(answer.split('\n')[0])
+})
+
+test('away-only plans preserve timing preference and ask for missing travel options', async t => {
+  const { client, calls } = await connect(t, { originCloud: 2, destinationCloud: at => at < endOfTonight ? 40 : 5 }, { resolve: resolveSuseo })
+  const missing = await plan(client, { origin: '수서역', travel_mode: 'car', exclude_origin: true })
+  assert.equal(missing.result.status, 'travel_options_required')
+  assert.equal(missing.result.plan, undefined)
+  assert.equal(calls.discover, 0)
+  assert.match(missing.answer, /최대 이동 시간을 알려주세요/)
+  assert.equal((await plan(client, awayFromSuseo)).result.status, 'observe_today')
+  const best = await plan(client, { ...awayFromSuseo, timing_preference: 'best_available' })
+  assert.equal(best.result.status, 'observe_later')
+  assert.equal(best.result.plan.place.name, point.name)
+  assert.match(best.answer, /오늘도 가능하지만 전체 예보에서 더 좋은 시간/)
+})
 
 test('same request, tonight is suitable and drive, walk and star appear in one answer', async t => {
   const { client, calls } = await connect(t)

@@ -18,6 +18,8 @@ import { attireWeatherFields, baseForecastDays, extendedForecastDays, recheckFor
 export { weatherFields }
 export const airFields = { pm2_5: 'μg/m³', pm10: 'μg/m³' }
 export const hourMs = 3_600_000
+export const placeProviderErrors = new Set(['provider-unavailable', 'search-unavailable', 'rate-limit', 'geocoding-unavailable',
+  'kakao-key-missing', 'kakao-auth'])
 // Korea uses the CAMS global composition product, whose forecast is five days.
 const globalAirForecastDays = 5
 const immutableSources = {
@@ -230,6 +232,15 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
 
   return {
     resolve, conditions, forecasts, regionalData, route, space, amenities, localLighting,
+    async cloudForecast(point, forecastDays, signal) {
+      try {
+        const [series] = await forecast([point], providers.weather, { cloud_cover: '%' }, signal, forecastDays)
+        return series
+      } catch {
+        signal.throwIfAborted()
+        return null
+      }
+    },
     observationWalk, nearbyWalkObservation, observationWalkCoverage,
     parkingGeometry: mappedParkingAt, confirmKakaoParking,
     async parkingRegions(origin, signal) {

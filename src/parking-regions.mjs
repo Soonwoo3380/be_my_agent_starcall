@@ -40,7 +40,8 @@ function sampleLand(polygon, bounds, extent) {
 export function createParkingRegions(boundary, labels, publishedSites) {
   const cells = new Map()
   const names = new Map(labels.map(site => [parkingRegionId(site), site.area]))
-  const published = new Map(publishedSites.map(({ parking }) => [parkingRegionId(parking), parking]))
+  const published = new Map()
+  for (const site of publishedSites) addToIndex(published, parkingRegionId(site.parking), site)
 
   for (const polygon of boundary.geometry.coordinates) {
     const extent = polygonBounds(polygon[0])
@@ -51,9 +52,10 @@ export function createParkingRegions(boundary, labels, publishedSites) {
         const bounds = { west: column * cellStep, south: row * cellStep, east: (column + 1) * cellStep, north: (row + 1) * cellStep }
         const land = sampleLand(polygon, bounds, extent)
         if (!land) continue
-        const { lat, lng } = published.get(id) ?? land
+        const publishedParking = published.get(id) ?? []
+        const { lat, lng } = publishedParking[0]?.parking ?? land
         const name = names.get(id) ?? `국내 관측 격자 ${bounds.south.toFixed(1)}°N ${bounds.west.toFixed(1)}°E`
-        cells.set(id, { id, name, lat, lng, bounds, publishedSite: published.has(id) })
+        cells.set(id, { id, name, lat, lng, bounds, publishedSite: publishedParking.length > 0, publishedParking })
       }
     }
   }

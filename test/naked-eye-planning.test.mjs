@@ -236,6 +236,10 @@ test('missing Kakao listing skips that lot and provider outage is reported separ
   const selected = await plan()
   assert.equal(selected.plan.place.name, '카카오 공식 주차장명')
   assert.equal(selected.plan.journey.maps.parking, 'https://place.map.kakao.com/456')
+  assert.equal(selected.search.kakao_parking_checked, 2)
+  assert.equal(selected.search.kakao_parking_matched, 1)
+  assert.equal(selected.search.kakao_parking_unmatched, 1)
+  assert.equal(selected.search.kakao_parking_failed, 0)
   assert.deepEqual(calls.routes, [key(far)])
   for (const status of ['unlisted', 'unavailable']) {
     const { plan, calls } = await fixture(t, { sites: [near], overrides: {
@@ -244,8 +248,118 @@ test('missing Kakao listing skips that lot and provider outage is reported separ
     const held = await plan()
     assert.equal(held.status, 'no_plan')
     assert.equal(held.search.incomplete, status === 'unavailable')
+    assert.equal(held.search.kakao_parking_checked, 1)
+    assert.equal(held.search.kakao_parking_matched, 0)
+    assert.equal(held.search.kakao_parking_unmatched, Number(status === 'unlisted'))
+    assert.equal(held.search.kakao_parking_failed, Number(status === 'unavailable'))
+    assert.match(held.answer, /등록 조회 1건 시도/)
+    assert.match(held.answer, /등록 일치 0곳/)
     assert.match(held.reason, status === 'unlisted' ? /카카오맵에서 같은 주차장으로 확인되지/ : /카카오맵 주차장 조회를 완료하지/)
     assert.deepEqual(calls.routes, [])
+  }
+})
+
+test('a failed lookup in the first documented region proceeds to a documented lot past the former cutoff', async t => {
+  const sites = Array.from({ length: 13 }, (_, i) => ({ name: `합성 주차장 ${i + 1}`, lat: 35.8 - i * .01, lng: 128.5 }))
+  const first = sites[0], eligible = sites.at(-1)
+  const hours = { source: 'https://example.org/hours', hours: { checked_date_kst: '2026-12-01', always_open: true } }
+  const { plan, calls } = await fixture(t, { sites, records: [proof(first), proof(eligible)],
+    regionCloud: (_, point) => point.lat === eligible.lat ? 30 : point.lat === first.lat ? 2 : 4,
+    overrides: {
+      async parkingRegions() {
+        return sites.map(point => ({ ...point, id: key(point), publishedSite: true,
+          publishedParking: [{ parking: point, site: { same_site: true, source: hours.source,
+            access: [first, eligible].includes(point) ? hours : null }, access: { parking: hours } }] }))
+      },
+      async confirmKakaoParking(point) {
+        calls.events.push('kakao-parking')
+        if (point.lat === first.lat) return { status: 'unlisted' }
+        return { status: 'verified', place: { ...point, id: '930', url: 'https://place.map.kakao.com/930' } }
+      },
+    } })
+  const input = { origin: '범물2동', viewing_goal: 'naked_eye_sky', observe_from: '2026-12-08T22:00+09:00',
+    observe_until: '2026-12-08T23:00+09:00' }
+  const result = await plan(input)
+  t.diagnostic(JSON.stringify({ status: result.status, place: result.plan?.place.name, time: result.plan?.window,
+    regions: result.search.discovery_scope.parking_regions_checked, attempts: result.search.kakao_parking_checked,
+    matches: result.search.kakao_parking_matched, routes: result.search.driving_routes_checked,
+    firstLine: result.answer.split('\n')[0] }))
+  assert.equal(result.plan?.place.name, eligible.name)
+  assert.equal(result.plan.journey.maps.parking, 'https://place.map.kakao.com/930')
+  assert.deepEqual(calls.regions.slice(0, 2), [key(first), key(eligible)])
+  assert.equal(calls.events[0], 'region-forecast')
+  assert.ok(calls.events.indexOf('parking-forecast') < calls.events.indexOf('vehicle-route'))
+  assert.deepEqual(calls.routes, [key(eligible)])
+  assert.equal(result.search.discovery_scope.parking_regions_checked, 12)
+  assert.ok(result.search.gaps.includes('parking_region_limit'))
+})
+
+test('equivalent Beommul requests preserve hold, registration outcomes and the exact Korean answer', async t => {
+  let attempts = 0
+  const options = { sites: [near], overrides: {
+    async resolve() { return { name: '범물2동', lat: 35.81753, lng: 128.64343 } },
+    async confirmKakaoParking() { attempts++; return { status: 'unlisted' } },
+  } }
+  const first = await fixture(t, options), second = await fixture(t, options)
+  const args = { origin: '범물2동', viewing_goal: 'naked_eye_sky' }
+  const a = await first.plan(args)
+  const b = await second.plan({ ...args, travel_mode: 'car', timing_preference: 'today_first' })
+  assert.equal(a.status, 'no_plan')
+  assert.equal(a.status, b.status)
+  assert.equal(a.reason, b.reason)
+  assert.equal(a.answer, b.answer)
+  assert.equal(attempts, 2, 'the seven-day extension reuses the earlier lookup in each independent request')
+  assert.equal(a.search.kakao_parking_checked, 1)
+  assert.equal(a.search.kakao_parking_matched, 0)
+  assert.match(a.answer, /등록 조회 1건 시도/)
+})
+
+test('duplicate Kakao IDs count as a single confirmed place and provider failures remain separate', async t => {
+  const sites = [near, far, { ...near, lat: near.lat + .02 }, { ...far, lat: far.lat + .02 }]
+  const { plan } = await fixture(t, { sites, publicView: true, overrides: {
+    async confirmKakaoParking(point) {
+      if (point.lat === sites[2].lat) return { status: 'unavailable', reason: 'kakao-parking-ambiguous' }
+      if (point.lat === sites[3].lat) throw new Error('fixed provider failure')
+      return { status: 'verified', place: { ...near, id: '1000', url: 'https://place.map.kakao.com/1000' } }
+    },
+  } })
+  const { search } = await plan()
+  assert.equal(search.kakao_parking_checked, 4)
+  assert.equal(search.kakao_parking_matched, 1)
+  assert.equal(search.kakao_parking_unmatched, 1)
+  assert.equal(search.kakao_parking_failed, 1)
+  assert.equal(search.driving_routes_checked, 1)
+})
+
+test('observed forecast coverage preserves hourly holes and is separate from the latest acquired row', async t => {
+  const { plan } = await fixture(t, { sites: [near], visibility: at => at === '2026-12-08T22:00' ? null : 24_000 })
+  const { search } = await plan({ ...request, observe_from: '2026-12-08T20:00+09:00', observe_until: '2026-12-09T00:00+09:00' })
+  assert.deepEqual(search.compared_ranges, [
+    { start_at: '2026-12-08T20:00:00+09:00', end_at: '2026-12-08T21:00:00+09:00' },
+    { start_at: '2026-12-08T23:00:00+09:00', end_at: '2026-12-09T00:00:00+09:00' },
+  ])
+  assert.equal(search.forecast_checked_to, '2026-12-09T00:00:00+09:00')
+  assert.equal(search.forecast_available_to, '2026-12-11T23:00:00+09:00')
+  assert.ok(search.gaps.includes('region_forecast_missing'))
+})
+
+test('qualifying tonight regions keep priority and a documented later region can use the last free slot', async t => {
+  const sites = Array.from({ length: 13 }, (_, i) => ({ name: `합성 후보 ${i}`, lat: 35.805 - i * .008, lng: 128.51 }))
+  const later = sites.at(-1), tonight = sites[0]
+  const hours = { source: 'https://example.org/access', hours: { checked_date_kst: '2026-12-01', always_open: true } }
+  const cloud = (time, point) => point.lat === later.lat && time < '2026-12-09T06:00' ? 96 : point.lat === tonight.lat ? 3 : 6
+  for (const hasTonightLot of [true, false]) {
+    const { plan, calls } = await fixture(t, { sites, cloud,
+      records: hasTonightLot ? [proof(tonight), proof(later)] : [proof(later)], overrides: {
+        async parkingRegions() { return sites.map(point => ({ ...point, id: key(point),
+          publishedParking: point === later ? [{ parking: point, site: { same_site: true, source: hours.source,
+            access: hours }, access: { parking: hours } }] : [] })) },
+      } })
+    const result = await plan({ ...request, observe_until: '2026-12-10T06:00+09:00' })
+    assert.equal(result.status, hasTonightLot ? 'observe_today' : 'observe_later')
+    assert.equal(result.plan.place.name, hasTonightLot ? tonight.name : later.name)
+    assert.equal(result.search.discovery_scope.parking_regions_checked, 12)
+    assert.notEqual(calls.regions[0], key(later))
   }
 })
 
@@ -586,6 +700,8 @@ test('a remote date still explains the seven-day visit limit when the reference 
   assert.equal(result.recheck, undefined)
   assert.match(result.answer, /방문 계획을 확정하는 7일 범위 밖/)
   assert.match(result.answer, /참고 예보/)
+  assert.match(result.answer, /확인한 지역 예보에서 방문할 만한 관측 시간대를 찾지 못했어요/)
+  assert.doesNotMatch(result.answer, /검토할 실제 주차장 후보를 찾지 못했어요/)
   assert.doesNotMatch(result.answer, /길찾기|가는 길/)
 })
 

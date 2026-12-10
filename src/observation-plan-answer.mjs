@@ -91,33 +91,47 @@ function describeNakedEyeSky(sky, conditions, window) {
     `구름은 관측 시간대에 최대 약 ${conditions.max_cloud_cover_pct.toFixed(0)}% 예보예요. ${when(window.start_at)}~${when(window.end_at)}에는 달이 지평선 아래예요.`
 }
 
-function parkingSearchSummary(search) {
+export function parkingSearchDisplay(search) {
+  const ranges = search.compared_ranges
+  let compared
+  if (!Array.isArray(ranges)) compared = '확인 기록 없음'
+  else if (!ranges.length) compared = '비교할 수 있었던 관측 구간 없음'
+  else if (ranges.length === 1) compared = whenWindow(ranges[0])
+  else compared = `${ranges.length}개 · 첫 시작 ${when(ranges[0].start_at)}, 마지막 종료 ${when(ranges.at(-1).end_at)}`
+
+  const hasFullForecastTiming = Object.hasOwn(search, 'forecast_available_to')
+  const latest = hasFullForecastTiming ? search.forecast_available_to : search.forecast_checked_to
+  const forecastLabel = hasFullForecastTiming ? '확보한 예보 중 가장 늦은 시각' : '검토 범위에서 확인한 마지막 예보'
+  const timing = [['실제로 비교한 관측 구간', compared], [forecastLabel, latest ? when(latest) : '확인 기록 없음']]
+  if (search.followup_forecast_checked_to) timing.push(['이후 참고 예보 검토', when(search.followup_forecast_checked_to)])
+
+  const count = (value, unit) => Number.isFinite(value) ? `${value}${unit}` : null
+  const checks = [
+    ['카카오맵 등록 조회', count(search.kakao_parking_checked, '건 시도')],
+    ['등록 일치', count(search.kakao_parking_matched, '곳')],
+    ['등록 미확인', count(search.kakao_parking_unmatched, '건')],
+    ['등록 조회 실패', count(search.kakao_parking_failed, '건')],
+    ['차량 경로 조회', count(search.driving_routes_checked, '건 시도')],
+  ].filter(([, value]) => value !== null)
   const scope = search.discovery_scope
-  const count = (label, value, unit = '곳') => Number.isFinite(value) ? `${label} ${value}${unit}` : null
-  function names(regions, checked) {
-    if (!regions?.length) return ''
-    const labels = [...new Set(regions)].slice(0, 5)
-    const remaining = (checked ?? regions.length) - labels.length
-    return ` (${labels.map(text).join('·')}${remaining > 0 ? ` 외 ${remaining}곳` : ''})`
+  const highlights = []
+  if (Number.isFinite(scope?.regions_checked)) highlights.push(`지역 예보 검토 ${scope.regions_checked}곳`)
+  if (search.kakao_parking_checked || search.driving_routes_checked) {
+    for (const [label, value] of checks) {
+      if (value !== '0건') highlights.push(`${label} ${value}`)
+    }
   }
-  const regionCount = count('지역 예보', scope?.regions_checked)
-  const parkingRegions = count('주차장을 검토한 지역', scope?.parking_regions_checked)
-  const checks = [regionCount ? `${regionCount}${names(scope.forecast_regions, scope.regions_checked)}` : count('예보 검토 지점', search.examined_places),
-    count('하늘 조건이 유망한 지역', scope?.promising_regions),
-    parkingRegions && `${parkingRegions}${names(scope.parking_regions, scope.parking_regions_checked)}`,
-    count('주차장 후보', search.discovered_places), count('카카오맵 주차장 확인', search.kakao_parking_checked),
-    count('차량 경로 조회', search.driving_routes_checked, '건')].filter(Boolean).join(' · ')
-  const period = search.start_at && search.end_at ? `${when(search.start_at)}부터 ${when(search.end_at)}까지 검토했어요.` : ''
-  const through = search.forecast_checked_to
-  const coverage = through
-    ? `${search.forecast_days === 14 ? '참고' : '방문 계획 검토용'} 예보 중 가장 늦은 시각은 ${when(through)}이에요.`
-    : '관측에 쓸 예보 범위를 확인하지 못했어요.'
-  const followup = search.followup_forecast_checked_to
-    ? `이후 참고 예보는 ${when(search.followup_forecast_checked_to)}까지 확인했어요.` : ''
-  const gaps = search.gaps?.map(reason => reason === 'night_access_unverified'
-    ? '일부 후보의 야간 주차·현장 이용 미확인' : gapLabels[reason]).filter(Boolean).join(' · ')
-  const incomplete = search.incomplete ? gaps ? `탐색 미완료 (${gaps}).` : '일부 후보의 탐색은 미완료예요.' : ''
-  return ['**확인 범위**', period, checks ? `${checks}.` : '', coverage, followup, incomplete].filter(Boolean).join(' ')
+  const summary = [...timing.map(([label, value]) => `${label} ${value}`), highlights.join(' · ')].filter(Boolean).join('. ')
+  return { timing, checks, summary }
+}
+
+function parkingSearchSummary(search) {
+  return `**확인 범위** ${parkingSearchDisplay(search).summary}.`
+}
+
+export function parkingHoldConclusion(search) {
+  if (search.forecast_days === 14) return '요청한 날짜는 참고 예보로만 안내해요.'
+  return search.incomplete ? '이번 탐색에서 방문 계획을 확정하지 못했어요.' : '확인한 조건에서 방문할 주차장을 찾지 못했어요.'
 }
 
 function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search }, originLine) {
@@ -141,10 +155,11 @@ function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search
     ? ` · [카카오맵 주차장](${journey.maps.parking})` : ''
   const waitReason = later?.reason || (later?.saved_driving_seconds > 0 &&
     `편도 차량 이동이 ${later.saved_driving_display ?? approximateDrivingDuration(later.saved_driving_seconds)} 줄어요${later.traffic_basis === 'current_at_lookup' || traffic ? ' (조회 시점 교통 기준)' : ''}.`)
+  const nearest = `확인한 후보 중${status === 'observe_today' ? ' 오늘' : ''} 차량 이동이 가장 짧아요.${search?.incomplete ? ' 일부 후보의 검토는 미완료예요.' : ''}`
   return [
     `**${text(place.name)} · ${whenWindow(window)}**`,
     tonightReason,
-    `**맨눈 관측 유망** ${skyBasis} [열린 시야 근거](${sky.site.source})가 있어요. 그 시간엔 달이 지평선 아래고 구름은 최대 약 ${conditions.max_cloud_cover_pct.toFixed(0)}%로 예보됐어요.${fieldLimit}`,
+    `**맨눈 관측 유망** ${skyBasis} [열린 시야 근거](${sky.site.source})가 있어요. 그 시간엔 달이 지평선 아래고 구름은 최대 약 ${conditions.max_cloud_cover_pct.toFixed(0)}%로 예보됐어요.${fieldLimit} ${nearest}`,
     `**가는 길** ${departure} 출발 · 차량 ${driving}${traffic} · [차량 길찾기](${journey.maps.driving})${parkingLink}`,
     journey.parking_exit_at && [`**관측 종료·출차** ${when(journey.parking_exit_at)} 관측을 마치고 출차할 계획이에요.`,
       accessLinks, plan.exit_timing_note].filter(Boolean).join(' '),
@@ -155,8 +170,6 @@ function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search
     highlights?.length && `**볼거리 · ${when(plan.observe_at)} 기준**\n${highlights.join('\n')}`,
     later && [`**기다리면** ${whenWindow(later.window)}에 ${text(later.place.name)}에서 볼 만해요.`, waitReason].filter(Boolean).join(' '),
     plan.forecast_recheck_recommended && '출발 전에 구름과 강수 예보를 다시 확인해 주세요.',
-    `확인한 후보 중${status === 'observe_today' ? ' 오늘' : ''} 차량 이동이 가장 짧아요.`,
-    search && parkingSearchSummary(search),
   ].filter(Boolean).join('\n\n')
 }
 
@@ -171,7 +184,10 @@ export function formatObservationPlan(result) {
         search ? describeSearch(search, recheck.forecast_coverage) : null].filter(Boolean).join('\n\n')
   }
   if (!plan) {
-    return [result.reason, isParkingSearch(search) ? parkingSearchSummary(search) : search ? describeSearch(search) : null,
+    if (isParkingSearch(search)) return [
+      `**${parkingHoldConclusion(search)}**\n**보류 이유** ${result.reason}`, parkingSearchSummary(search), originLine,
+    ].filter(Boolean).join('\n\n')
+    return [result.reason, search ? describeSearch(search) : null,
       originLine].filter(Boolean).join('\n\n')
   }
   if (plan.journey?.parking_only) return formatParkingPlan(result, originLine)

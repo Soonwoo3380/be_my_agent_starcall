@@ -23,7 +23,8 @@ async function submitToServer(server, body) {
 
 test('demo forwards only validated opt-in coordinates in the existing Agent payload', async () => {
   const inputs = []
-  const server = createDemoServer({ apiKey: 'local-test-only', async fetchAgent(_, options) {
+  const server = createDemoServer({ apiKey: 'local-test-only', async fetchAgent(url, options) {
+    assert.equal(url, 'https://byeolbureum-8ac365.agent.be-myagent.ai/agent/v1/run')
     inputs.push(JSON.parse(options.body))
     return Response.json({ outputs: [{ outputs: [{ results: { message: { text: '로컬 고정 응답' } } }] }] })
   } })
@@ -50,6 +51,52 @@ class Element {
   addEventListener(name, handler) { this.listeners.set(name, handler) }
   fire(event) { return this.listeners.get(event)({ preventDefault() {} }) }
 }
+
+async function renderToolReply(name, structured) {
+  const script = await readFile(new URL('../demo/app.js', import.meta.url), 'utf8')
+  const elements = new Map()
+  const get = selector => {
+    if (!elements.has(selector)) elements.set(selector, new Element())
+    return elements.get(selector)
+  }
+  const agent = { outputs: [{ outputs: [{ results: { message: { text: '모델이 재서술한 답변', data: {
+    content_blocks: [{ contents: [{ name, output: { structured_content: structured } }] }],
+  } } } }] }] }
+  get('#prompt').value = question
+  runInNewContext(script, { document: { querySelector: get, createElement: () => new Element() },
+    fetch: async () => Response.json(readRun(agent)) })
+  await get('#observation-form').fire('submit')
+  return get('#result')
+}
+
+test('parking registration attempts, matches and gaps carry the same meaning to the tool and demo', async () => {
+  const { formatObservationPlan } = await import('../src/observation-plan-answer.mjs')
+  const start = '2026-12-12T21:00:00+09:00'
+  const end = '2026-12-12T22:00:00+09:00'
+  const next = '2026-12-13T22:00:00+09:00'
+  const result = { status: 'no_plan', reason: '같은 주차장으로 등록을 확인하지 못했어요. 남은 지역은 조회 한도로 미확인이에요.',
+    search: { parking_only: true, start_at: start, end_at: next, compared_ranges: [
+      { start_at: start, end_at: end }, { start_at: next, end_at: next },
+    ], forecast_available_to: '2026-12-16T23:00:00+09:00', forecast_checked_to: next,
+    kakao_parking_checked: 1, kakao_parking_matched: 0, kakao_parking_unmatched: 1, kakao_parking_failed: 0,
+    driving_routes_checked: 0, incomplete: true, gaps: ['parking_region_limit'] } }
+  const demo = await renderToolReply('plan_stargazing', result)
+  for (const answer of [formatObservationPlan(result), demo.children[0].textContent]) {
+    assert.match(answer, /이번 탐색에서 방문 계획을 확정하지 못했어요.*등록을 확인하지 못했어요.*확인 범위/s)
+    assert.match(answer, /실제로 비교한 관측 구간 2개.*가장 늦은 시각 12월 16일/s)
+    assert.match(answer, /등록 조회 1건 시도 · 등록 일치 0곳 · 등록 미확인 1건 · 차량 경로 조회 0건 시도/)
+    assert.doesNotMatch(answer, /등록 확인 1곳|확인된 주차장 1곳|반경|직선거리/)
+  }
+  assert.match(demo.textContent, /등록 조회 실패 0건/)
+})
+
+test('focused evaluation shows the tool answer without unrelated search details', async () => {
+  const focus = { focus: 'clouds_and_moon', answer: '구름 8% 예보예요. 달은 지평선 아래에 있어요.' }
+  const clouds = await renderToolReply('evaluate_location', focus)
+  assert.ok(clouds.textContent.includes(focus.answer))
+  assert.doesNotMatch(clouds.textContent, /점수|대기질|탐색 내역|재서술/)
+
+})
 
 test('demo asks for location after the button, handles denial, and removes coordinates on clear', async () => {
   const script = await readFile(new URL('../demo/app.js', import.meta.url), 'utf8')
@@ -256,7 +303,7 @@ test('the public parking record and forecast hold reach the demo with the date a
   await get('#observation-form').fire('submit')
   const hold = get('#result').children[0].textContent
   t.diagnostic(`시연 화면 보류 → ${hold}`)
-  assert.match(hold, /관측 추천 보류.*예보에서 방문할 만한 관측 시간대를 찾지 못했어요/s)
+  assert.match(hold, /확인한 조건에서 방문할 주차장을 찾지 못했어요.*예보에서 방문할 만한 관측 시간대를 찾지 못했어요/s)
   assert.match(hold, /가장 늦은 시각.*이후 참고 예보/s)
   assert.match(get('#result').textContent, /지역 예보/)
   assert.doesNotMatch(get('#result').textContent, /차량 길찾기|옷차림|볼거리/)

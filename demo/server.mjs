@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
+import { parkingHoldConclusion, parkingSearchDisplay } from '../src/observation-plan-answer.mjs'
 
-const endpoint = 'https://byeolbureum-eb4fcd.agent.be-myagent.ai/agent/v1/run'
+const endpoint = 'https://byeolbureum-8ac365.agent.be-myagent.ai/agent/v1/run'
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
@@ -15,13 +16,22 @@ export function readRun(body) {
   const answer = message?.data?.text || message?.text
   const blocks = message?.data?.content_blocks ?? message?.content_blocks ?? []
   const tool = blocks.flatMap(block => block.contents ?? [])
-    .find(entry => entry.name === 'plan_stargazing' && !entry.error)
+    .findLast(entry => !entry.error && ['plan_stargazing', 'evaluate_location'].includes(entry.name))
   const result = tool?.output?.structured_content ?? tool?.output?.structuredContent
-  if (!result && !(typeof answer === 'string' && answer.trim())) {
+  if (tool?.name === 'evaluate_location' && typeof result?.answer === 'string' && result.answer.trim()) {
+    return { answer: result.answer, observation: null }
+  }
+  const observation = tool?.name === 'plan_stargazing' ? result : null
+  if (!observation && !(typeof answer === 'string' && answer.trim())) {
     throw new Error('Agent response did not contain an answer')
   }
-  const { status, reason, tonight_reason, plan, search, recheck } = result ?? {}
-  return { answer, observation: result ? { status, reason, tonight_reason, plan, search, recheck } : null }
+  if (!observation) return { answer, observation: null }
+  const { status, reason, tonight_reason, plan, search, recheck } = observation
+  const parkingSearch = search?.parking_only || search?.viewing_goal === 'naked_eye_sky'
+  return { answer, observation: { status, reason, tonight_reason, plan, search, recheck,
+    ...(parkingSearch && { parking_display: parkingSearchDisplay(search) }),
+    ...(parkingSearch && status === 'no_plan' && !recheck && { hold_conclusion: parkingHoldConclusion(search) }),
+  } }
 }
 
 function json(response, status, value) {

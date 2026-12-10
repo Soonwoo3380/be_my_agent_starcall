@@ -3,10 +3,12 @@ import { calculateObservationScore, relativeObservationQuality, scorePolicy } fr
 import { arrivalForecast, moonConditionAt, observationSnapshotAt, preparationMinutes, targetAt } from '../core/observation-window.ts'
 import { mapLimited } from '../core/data-client.ts'
 import { haversineMeters } from '../core/discovery.ts'
-import { hourMs, source } from './providers.mjs'
+import { hourMs, placeProviderErrors, source } from './providers.mjs'
 import { kakaoDriveLink, kakaoMapLink } from './kakao-maps.mjs'
 import { lightingSources } from './local-light.mjs'
-import { createObservationPlanner } from './plan-observation.mjs'
+import { carVisitScope, createObservationPlanner } from './plan-observation.mjs'
+import { baseForecastDays, extendedForecastDays, forecastLimitKst } from './observation-horizon.mjs'
+import { namedSkyDirection } from './sky-targets.mjs'
 
 const legacyReferenceThreshold = 90
 const operationTimeoutMs = 52_000
@@ -33,8 +35,6 @@ const weatherBlocksObservation = weather => weather?.cloudCover === 100 || weath
   [45, 48].includes(weather?.weatherCode) || weather?.weatherCode >= 51 || weather?.precipitation >= 0.1
 const nearestLimits = { routes: 18, routeConcurrency: 3, radiusKm: 30, travelMinutes: 45 }
 const routeAccessErrors = new Set(['road-unreachable', 'route-unavailable', 'same-location', 'ferry-required'])
-const placeProviderErrors = new Set(['provider-unavailable', 'search-unavailable', 'rate-limit', 'geocoding-unavailable',
-  'kakao-key-missing', 'kakao-auth'])
 
 function pointSources(data) {
   return Object.fromEntries([
@@ -276,11 +276,55 @@ export function createPlanning({ providers, clock = Date.now }) {
         score_policy: scorePolicy.version, legacy_reference_threshold: legacyReferenceThreshold, limitations: commonLimits }) } }
   }
 
-  async function evaluateLocation({ location, observe_at }, parent) {
-    const { now, signal, base } = context(parent)
+  async function evaluateFocus(point, time, focus, targetName, now, signal, base) {
+    const stamp = targetAt(time)
+    const result = { ...base, location: point, observe_at: local(time), focus }
+    const direction = focus === 'target_direction' ? namedSkyDirection(point, time, targetName) : null
+    if (focus === 'target_direction' && !direction) {
+      return { ...result, status: 'target_unavailable', target_name: targetName,
+        answer: `${targetName}의 방향을 계산할 천체 자료를 확인하지 못했어요.` }
+    }
+    const days = time <= forecastLimitKst(now, baseForecastDays) ? baseForecastDays : extendedForecastDays
+    const sampleTime = hourlyFloor(time)
+    const series = sampleTime >= hourlyFloor(now) && time <= forecastLimitKst(now, days)
+      ? await providers.cloudForecast(point, days, signal) : null
+    const sample = targetAt(sampleTime)
+    const snapshot = observationSnapshotAt(point, sample, series, null, null, time)
+    const { altitude, illumination, aboveHorizon, sunAltitude } = snapshot.moon
+    const value = snapshot.weather.weather?.cloudCover
+    const clouds = pct(value) ? round(value) : null
+    const weather = { cloud_cover_pct: clouds, forecast_sample_at: clouds === null ? null : local(sampleTime) }
+    const sampleLabel = time !== sampleTime ? `${sample.displayTime} 기준 ` : ''
+    const cloudText = clouds === null ? '해당 시각의 구름 예보는 확인하지 못했어요.' :
+      `${sampleLabel}구름은 ${clouds}%로 예보됐어요.`
+    const placeTime = `${point.name} · ${stamp.displayTime}`
+    if (direction) {
+      const anchor = direction.reference_name ? ` (${direction.reference_name} 기준)` : ''
+      const position = `${direction.name}${anchor} 방향은 ${direction.direction}, 고도 약 ${direction.altitude_deg}°예요.`
+      const limitation = !direction.above_horizon ? ' 기준 천체가 지평선 아래에 있어요.' :
+        direction.members?.some(member => !member.above_horizon) ? ' 일부 구성 별은 아직 지평선 아래에 있어요.' : ''
+      const visibility = sunAltitude >= 0 ? ' 해가 떠 있어 맨눈으로 찾기 어려워요.' :
+        clouds === null ? '' : clouds > 50 ? ' 구름에 가려 맨눈으로 찾기 어려울 수 있어요.' : ''
+      return { ...result, ...weather, status: 'direction_calculated', target_direction: direction,
+        answer: `${placeTime}. ${position}${limitation}${direction.hint ? ' ' + direction.hint : ''}\n${cloudText}${visibility}` }
+    }
+    const moonText = aboveHorizon ? `달은 고도 ${round(altitude)}°에 떠 있고 밝은 면은 약 ${round(illumination)}%예요.` :
+      `달은 지평선 아래(고도 ${round(altitude)}°)에 있어 달빛 방해가 적어요.`
+    const cloudAssessment = clouds !== null && clouds > 50 ? ' 구름에 별이 가려질 수 있어요.' : ''
+    return { ...result, ...weather, status: clouds === null ? 'forecast_unavailable' : 'evaluated',
+      moon_altitude_deg: round(altitude), moon_illumination_pct: round(illumination), moon_above_horizon: aboveHorizon,
+      answer: `${placeTime}. ${cloudText} ${moonText}${cloudAssessment}` }
+  }
+
+  async function evaluateLocation({ location, observe_at, focus, target_name }, parent) {
+    const { now, signal, base } = context(parent, Boolean(focus))
     const time = parseInstant(observe_at)
     const point = await providers.resolve(location, signal)
-    if (point.unresolved) return { ...base, ...unresolvedLocation(point) }
+    if (point.unresolved) {
+      const unresolved = unresolvedLocation(point)
+      return { ...base, ...unresolved, ...(focus && { focus, answer: unresolved.message }) }
+    }
+    if (focus) return evaluateFocus(point, time, focus, target_name, now, signal, base)
     const current = time >= hourlyFloor(now) && time < hourlyFloor(now) + 96 * hourMs && Math.abs(point.lat) < 89
     const [[data],direct] = current ? await Promise.all([providers.conditions([point], signal),providers.localLighting?.([point]) ?? []]) : [[noRows],[]]
     return { ...base, location: point, ...observation(point, time, {...data,directLight:direct[0]}, now), access: accessStatus() }
@@ -690,6 +734,8 @@ export function createPlanning({ providers, clock = Date.now }) {
 
   async function findSpots(args, parent) {
     const { now, signal, base } = context(parent)
+    if (args.travel_mode === 'transit') return { ...base, status: 'no_plan', candidates: [],
+      nearest_qualified_by_road_distance: null, reason: carVisitScope }
     const origin = await providers.resolve(args.origin, signal)
     if (origin.unresolved) return { ...base, ...unresolvedLocation(origin) }
     if (!inKorea(origin)) return { ...base, status: 'area_unsupported', origin, message: '후보 탐색은 대한민국을 위한 기능입니다.' }

@@ -20,6 +20,7 @@ AGENTS.md
 !/test/naked-eye-planning.test.mjs
 !/test/demo-location.test.mjs
 !/test/kakao-parking.test.mjs
+!/test/focused-location.test.mjs
 /scripts/
 /reports/
 /data/validation/

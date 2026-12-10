@@ -70,6 +70,41 @@ async function plan(client, args = request) {
   return { answer, result: response.structuredContent }
 }
 
+test('legacy mode inputs outside the car visit scope cannot start a search or return a trip', async t => {
+  const { client, calls } = await connect(t, {})
+  const { tools } = await client.listTools()
+  for (const [name, args] of [
+    ['plan_stargazing', { viewing_goal: 'naked_eye_sky' }],
+    ['find_stargazing_spots', { observe_at: '2026-12-08T22:00+09:00' }],
+  ]) {
+    const schema = tools.find(tool => tool.name === name).inputSchema
+    assert.deepEqual(schema.properties.travel_mode.enum, ['car', 'walk', 'bicycle'])
+    const reply = await client.callTool({ name, arguments: { ...args, origin: '강릉역', travel_mode: 'transit' } })
+    assert.notEqual(reply.isError, true)
+    assert.equal(reply.structuredContent.status, 'no_plan')
+    assert.match(reply.structuredContent.reason, /자동차로 주차장까지/)
+    assert.equal(reply.structuredContent.plan, undefined)
+    assert.deepEqual(reply.structuredContent.candidates ?? [], [])
+    assert.doesNotMatch(reply.content[0].text, /60분|택시|출발하세요/)
+  }
+  assert.deepEqual(calls.resolve, [])
+  assert.equal(calls.route, 0)
+})
+
+test('a named origin during a location provider failure is distinguished from a missing origin', async t => {
+  const { client } = await connect(t, {}, {
+    resolve: async query => ({ unresolved: true, query, reason: 'kakao-key-missing' }),
+  })
+  const named = await plan(client, { origin: '범물2동', viewing_goal: 'naked_eye_sky' })
+  assert.equal(named.result.status, 'location_unresolved')
+  assert.equal(named.result.location_issue, 'kakao-key-missing')
+  assert.match(named.answer, /카카오 장소 조회/)
+  assert.doesNotMatch(named.answer, /알려주세요|날씨|운전 한도/)
+  const missing = await plan(client, { viewing_goal: 'naked_eye_sky' })
+  assert.equal(missing.result.status, 'location_required')
+  assert.match(missing.answer, /동네나 가까운 역/)
+})
+
 function assertJourney({ answer, result }) {
   const { plan: recommendation } = result
   const { journey, sky_targets: targets } = recommendation

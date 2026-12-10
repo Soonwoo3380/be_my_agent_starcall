@@ -14,6 +14,10 @@ const instant = z.string().max(35).refine(value => {
   try { parseInstant(value); return true } catch { return false }
 }, '유효한 ISO 8601 날짜와 시각을 입력하세요.').describe('ISO 8601 날짜와 시각. 오프셋이 없으면 한국 시간. 예시 2026-12-02T22:00:00+09:00')
 const kinds = ['천문 시설', '산·등산로 주변', '전망 지점', '야영장', '해변', '공원·야외 쉼터']
+// Older clients can still submit transit and receive a scoped no-plan response.
+// New clients see only active options in the published MCP tool schema.
+const activeTravelModes = ['car', 'walk', 'bicycle']
+const travelMode = z.enum([...activeTravelModes, 'transit']).meta({ enum: activeTravelModes })
 const shape = z.looseObject({})
 const agentInstructions = readFileSync(new URL('../AGENT-INSTRUCTIONS.md', import.meta.url), 'utf8')
 const outputBase = {
@@ -23,10 +27,10 @@ const outputBase = {
 const toolSpecs = {
   plan_stargazing: {
     title: '별 관측 계획 한 번에 찾기',
-    description: '일반적인 별 보기 요청은 viewing_goal=naked_eye_sky로 한 번 호출하세요. 출발지에서 갈 관측 계획을 찾을 때 지역의 하늘과 시간대를 먼저 비교하고, 유망한 지역에서 그 자리의 관측과 야간 이용을 확인한 카카오맵 주차장으로 차량 경로를 조회합니다. 오늘 가능한 곳을 우선하고 오늘 어렵다면 다른 날을 검토합니다. 장소명이나 동의 후 받은 좌표를 origin에 넣으세요. 자동차 이동이 기본이며 운전 한도는 사용자가 지정한 경우에만 보냅니다. 맨눈 주차 관측에서는 검토한 지역·시간대와 실제 차량 예상 시간을 사용하세요. 8~14일 예보는 다시 확인할 참고 정보입니다. parking_only 추천은 관측 계획, 권장 출발 시각, 차량 길찾기와 출차, 옷차림과 볼거리 순서로 안내하세요. 도보 경로는 생략하고 출차 근거, 보류 사유와 검증된 대안은 도구가 확인한 그대로 전달하세요. 밝은 별과 천체 중심 계획은 viewing_goal을 생략합니다.',
+    description: '일반적인 별 보기 요청은 viewing_goal=naked_eye_sky로 한 번 호출하세요. 출발지에서 갈 관측 계획을 찾을 때 지역의 하늘과 시간대를 먼저 비교하고, 유망한 지역에서 그 자리의 관측과 야간 이용을 확인한 카카오맵 주차장으로 차량 경로를 조회합니다. 오늘 가능한 곳을 우선하고 오늘 어렵다면 다른 날을 검토합니다. 장소명이나 동의 후 받은 좌표를 origin에 넣으세요. 방문 추천은 자동차로 주차장에 가는 계획입니다. 사용자가 지정한 운전 한도만 보냅니다. 한국어 본문의 결론·이유·수치를 순서대로 전달하세요. 맨눈 주차 관측에서는 검토한 지역·시간대와 실제 차량 예상 시간을 사용하세요. 8~14일 예보는 다시 확인할 참고 정보입니다. parking_only 추천은 관측 계획, 권장 출발 시각, 차량 길찾기와 출차, 옷차림과 볼거리 순서로 안내하세요. 도보 경로는 생략하고 출차 근거, 보류 사유와 검증된 대안은 도구가 확인한 그대로 전달하세요. 밝은 별과 천체 중심 계획은 viewing_goal을 생략합니다.',
     input: z.strictObject({ origin: location.optional(),
       viewing_goal: z.literal('naked_eye_sky').optional().describe('일반적인 별 보기 요청에서 별이 많이 보일 만한 넓은 밤하늘을 찾을 때 설정'),
-      travel_mode: z.enum(['car', 'walk', 'bicycle', 'transit']).optional(),
+      travel_mode: travelMode.optional(),
       max_travel_minutes: z.number().int().min(1).max(180).optional().describe('사용자가 지정한 편도 차량 주행 한도. 사용자가 지정하지 않으면 생략'),
       exclude_origin: z.boolean().optional().describe('출발지와 다른 관측 목적지를 요청했을 때 true. 기본 false로 출발지도 후보에 포함합니다.'),
       search_radius_km: z.number().positive().optional().describe('기존 천체 중심 계획에만 적용되는 직선 탐색 반경. 맨눈 주차 관측에서는 생략하세요.'),
@@ -66,21 +70,26 @@ const toolSpecs = {
   },
   evaluate_location: {
     title: '한 장소의 별 관측 조건 확인',
-    description: '“오늘 대구에서 별을 볼 수 있을까?”처럼 특정 장소와 시각의 기상·대기질 예보, 월간 또는 연간 지역 야간광, 달·태양 고도와 기존 참고 점수를 확인합니다. 시간대 비교에는 get_best_time을 쓰세요. 지역 전체 요청에는 대표 관측 시각을 명시하고 결과의 대표 위치를 밝히세요.',
-    input: z.strictObject({ location, observe_at: instant }),
-    output: { location: shape.optional(), score: z.number().nullable().optional(), sources: shape.optional() },
+    description: '한 장소·시각의 구름과 달빛만 물으면 focus=clouds_and_moon을 사용하세요. 별·별자리 방향에는 focus=target_direction과 target_name을 전달하세요. 흐리거나 지평선 아래여도 계산한 방향과 고도를 먼저 안내하며, 두 모드에서는 도구의 한국어 답변을 그대로 전달하세요. 전체 관측 조건과 점수는 focus를 생략하세요. 여러 시간대 비교에는 get_best_time을 쓰세요.',
+    input: z.strictObject({ location, observe_at: instant, focus: z.enum(['clouds_and_moon', 'target_direction']).optional(),
+      target_name: z.string().trim().min(1).max(60).optional().describe('방향을 물은 천체 또는 별자리의 한국어 이름. 예: 오리온자리, 시리우스') })
+      .refine(args => args.focus === 'target_direction' ? Boolean(args.target_name) : args.target_name === undefined,
+        '방향을 확인할 때는 focus=target_direction과 target_name을 함께 입력하세요.'),
+    output: { location: shape.optional(), score: z.number().nullable().optional(), sources: shape.optional(),
+      focus: z.enum(['clouds_and_moon', 'target_direction']).optional(), answer: z.string().optional(), target_direction: shape.optional() },
+    formatAnswer: value => value.answer,
   },
   find_stargazing_spots: {
     title: '출발지 근처의 관측 후보 탐색',
-    description: '한국의 주변 관측 장소를 여러 개 비교하거나 차량 외 이동의 주변 후보를 찾는 기존 도구입니다. 출발지 대비 개선과 차량 시간을 비교할 때는 find_nearest_stargazing_spot을 사용하세요. 지도 주차, 차량 경로, 어두운 한 시간의 기상과 관측 점수를 표시합니다. 차량 외 이동 예산과 현장 접근은 미확인입니다.',
+    description: '사용자가 입력한 이동 한도나 거리로 주변 후보 목록을 요청할 때 사용하는 기존 도구입니다. 출발지 대비 개선과 차량 시간을 비교할 때는 find_nearest_stargazing_spot을 사용하세요. 지도 주차, 차량 경로, 어두운 한 시간의 기상과 관측 점수를 표시합니다. 차량 외 이동 예산과 현장 접근은 미확인입니다.',
     input: z.strictObject({
-      origin: location, observe_at: instant, travel_mode: z.enum(['car', 'walk', 'bicycle', 'transit']),
+      origin: location, observe_at: instant, travel_mode: travelMode,
       max_travel_minutes: z.number().int().min(1).max(180).optional(),
       max_distance_km: z.number().positive().max(200).optional(),
       flexible_hours: z.number().int().min(0).max(4).optional().describe('희망 시각 이후 관측 시작의 최대 정시 이동 범위'),
       require_mapped_parking: z.boolean().optional().describe('지도 등록 주차장이 있는 후보만 포함'),
       kinds: z.array(z.enum(kinds)).min(1).max(kinds.length).optional(),
-    }).refine(input => input.max_travel_minutes !== undefined || input.max_distance_km !== undefined,
+    }).refine(input => input.travel_mode === 'transit' || input.max_travel_minutes !== undefined || input.max_distance_km !== undefined,
       '최대 이동 시간 또는 거리를 입력하세요.'),
     output: { origin: shape.optional(), search: shape.optional(), candidates: z.array(shape).optional(),
       nearest_qualified_by_road_distance: z.string().nullable().optional() },

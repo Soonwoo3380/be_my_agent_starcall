@@ -257,10 +257,22 @@ export function mappedParkingAt(parking, at) {
     const lot = tileRows(Math.floor(parking.lng * 100), Math.floor(parking.lat * 100))
       .find(row => row[0] === 'p' && row[1] === id)
     if (!lot) return null
+    const coordinates = lot[3]
+    const first = coordinates[0], last = coordinates.at(-1)
+    if (id.startsWith('node/') || coordinates.length < 4 || first[0] !== last[0] || first[1] !== last[1]) return null
+    const bounds = { west: Infinity, south: Infinity, east: -Infinity, north: -Infinity }
+    for (const [latitude, longitude] of coordinates) {
+      const lat = latitude / 1e7, lng = longitude / 1e7
+      bounds.west = Math.min(bounds.west, lng)
+      bounds.south = Math.min(bounds.south, lat)
+      bounds.east = Math.max(bounds.east, lng)
+      bounds.north = Math.max(bounds.north, lat)
+    }
+    if (bounds.west >= bounds.east || bounds.south >= bounds.north) return null
     const tags = lot[2]
     return { accessible: surfaceParkingAccessible(tags) && !['street_side', 'layby'].includes(tags.parking),
       openingHours: tags.opening_hours, checkedDate: new Date(Date.parse(data.metadata.osm_base) + 32_400_000).toISOString().slice(0, 10),
-      contains: point => valid(point) && inParking(point, lot) }
+      bounds, contains: point => valid(point) && inParking(point, lot) }
   } catch { return null }
 }
 

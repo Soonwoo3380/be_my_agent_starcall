@@ -17,7 +17,6 @@ const validPoint = (lng, lat) => Number.isFinite(lng) && Number.isFinite(lat) &&
 const decimal = value => typeof value === 'string' && value.trim() ? Number(value) : NaN
 const parkingCategory = 'PK6'
 const parkingPlaceUrl = /^https?:\/\/place\.map\.kakao\.com\/(\d+)\/?$/
-const parkingLookupMeters = 250
 const parkingCacheLifetimeMs = 120_000
 const routeFailures = new Map([[1, 'route-unavailable'], [101, 'road-unreachable'],
   [102, 'road-unreachable'], [103, 'road-unreachable'], [104, 'same-location'], [105, 'road-unreachable'],
@@ -69,17 +68,17 @@ export function createKakaoMaps(env, clock) {
     })
   }
 
-  async function parkingPlaces(point, signal) {
+  async function parkingPlaces({ west, south, east, north }, signal) {
     signal.throwIfAborted()
-    const key = `${point.lng},${point.lat}`
+    const key = `${west},${south},${east},${north}`
     const cached = parkingLookups.get(key)
     const age = cached ? clock() - cached.at : Infinity
     if (age >= 0 && age < parkingCacheLifetimeMs) return cached.value
 
-    // This query identifies a particular lot from the offline candidate list.
+    // Search the mapped parking footprint's rectangle, independent of the
+    // departure point and Kakao's distance sort.
     const url = new URL('https://dapi.kakao.com/v2/local/search/category.json')
-    url.search = new URLSearchParams({ category_group_code: parkingCategory, x: String(point.lng), y: String(point.lat),
-      radius: String(parkingLookupMeters), sort: 'distance', size: '15' }).toString()
+    url.search = new URLSearchParams({ category_group_code: parkingCategory, rect: key, size: '15' }).toString()
     const result = await request(url, localKey, signal)
     if (!Array.isArray(result?.documents) || typeof result.meta?.is_end !== 'boolean') throw failure('kakao-parking-response')
     const places = result.documents.flatMap(item => {

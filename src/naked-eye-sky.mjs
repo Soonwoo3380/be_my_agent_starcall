@@ -1,5 +1,4 @@
 import * as Astronomy from 'astronomy-engine'
-import { haversineMeters } from '../core/discovery.ts'
 
 const minute = 60_000
 const day = 24 * 60 * minute
@@ -19,7 +18,7 @@ function publishedBy(date, now) {
 const exactPoint = (a, b) => Number.isFinite(b?.lat) && Number.isFinite(b.lng) &&
   a.lat.toFixed(6) === b.lat.toFixed(6) && a.lng.toFixed(6) === b.lng.toFixed(6)
 
-export function assessNakedEyeSite(point, record, now) {
+export function assessNakedEyeSite(point, record, now, geometry) {
   if (!record || !exactPoint(point, record.observationCoordinates)) return { status: 'sky_evidence_missing' }
   const { measurement, site } = record
   const metric = supportedMetrics[measurement?.kind]
@@ -28,8 +27,7 @@ export function assessNakedEyeSite(point, record, now) {
   if (measurement.position && !exactPoint(point, measurement.position)) {
     const { lat, lng } = measurement.position
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || !isSource(measurement.site_correlation_source) ||
-      !Number.isFinite(measurement.applicable_offset_m) ||
-      haversineMeters(point, measurement.position) > measurement.applicable_offset_m) return { status: 'sky_evidence_missing' }
+      !geometry?.contains(point) || !geometry.contains(measurement.position)) return { status: 'sky_evidence_missing' }
   }
   const modeled = measurement.kind === 'modelled_zenith_mpsas'
   if (modeled && (!isSource(measurement.validation_source) || !Number.isFinite(measurement.uncertainty_mpsas) ||

@@ -156,25 +156,33 @@ test('the public parking record and forecast hold reach the demo with the date a
   const mockKakaoUrl = 'https://place.map.kakao.com/12345'
   const calls = []
   let cloud = 8
+  function weather(points, forecastDays) {
+    const time = Array.from({ length: forecastDays * 24 }, (_, i) =>
+      new Date(Date.UTC(2026, 11, 9, i)).toISOString().slice(0, 16))
+    return points.map(() => ({ weather: { status: 'available', value: { time, cloud_cover: time.map(() => cloud),
+      weather_code: time.map(() => cloud > 50 ? 3 : 0), precipitation: time.map(() => 0),
+      precipitation_probability: time.map(() => 5), visibility: time.map(() => 25_000),
+      temperature_2m: time.map(() => 4), apparent_temperature: time.map(at => at.endsWith('20:00') ? -1 : 1),
+      wind_speed_10m: time.map(() => 24) } } }))
+  }
   const mcp = createServer({ clock, providers: { ...backing,
-    async parkingCandidates(start, radius, inner, signal) {
-      const discovery = await backing.parkingCandidates(start, radius, inner, signal)
+    async parkingRegions(start, signal) {
+      const regions = await backing.parkingRegions(start, signal)
+      return regions.filter(({ bounds }) => 127.9824555 >= bounds.west && 127.9824555 < bounds.east &&
+        35.4816774 >= bounds.south && 35.4816774 < bounds.north)
+    },
+    async parkingCandidatesInRegion(region, signal) {
+      const discovery = await backing.parkingCandidatesInRegion(region, signal)
       return { ...discovery, candidates: discovery.candidates.filter(({ parking }) =>
         parking.url === 'https://www.openstreetmap.org/way/1216965800') }
     },
-    async parkingRegionForecasts() { return [] },
+    async parkingRegionForecasts(points, forecastDays) { return weather(points, forecastDays) },
     async confirmKakaoParking(parking) {
       return { status: 'verified', place: { ...parking, id: '12345', url: mockKakaoUrl } }
     },
     async forecasts(points, _, { forecastDays }) {
       calls.push(forecastDays)
-      const time = Array.from({ length: forecastDays * 24 }, (_, i) =>
-        new Date(Date.UTC(2026, 11, 9, i)).toISOString().slice(0, 16))
-      return points.map(() => ({ weather: { status: 'available', value: { time, cloud_cover: time.map(() => cloud),
-        weather_code: time.map(() => 0), precipitation: time.map(() => 0),
-        precipitation_probability: time.map(() => 5), visibility: time.map(() => 25_000),
-        temperature_2m: time.map(() => 4), apparent_temperature: time.map(at => at.endsWith('20:00') ? -1 : 1),
-        wind_speed_10m: time.map(() => 24) } } }))
+      return weather(points, forecastDays)
     },
     async route(_, parking) {
       assert.equal(parking.url, mockKakaoUrl)
@@ -233,7 +241,8 @@ test('the public parking record and forecast hold reach the demo with the date a
   assert.match(text, /맨눈 관측 유망/)
   assert.match(text, /관측 종료·출차 예상/)
   assert.match(text, /무렵.*약 16분/)
-  assert.doesNotMatch(text, /직선 반경/)
+  assert.doesNotMatch(text, /직선|지도 거리/)
+  assert.doesNotMatch(JSON.stringify(structured), /radius_meters|radius_stages_meters|farthest_candidate_meters|straight_line_meters/)
   assert.match(text, /관측 종료·출차 예상.*옷차림.*최저 체감 약 -1°C.*볼거리/s)
   assert.ok(text.includes(structured.plan.sky_highlights[0].name))
   assert.doesNotMatch(text, /도보|보행/)
@@ -247,7 +256,8 @@ test('the public parking record and forecast hold reach the demo with the date a
   await get('#observation-form').fire('submit')
   const hold = get('#result').children[0].textContent
   t.diagnostic(`시연 화면 보류 → ${hold}`)
-  assert.match(hold, /관측 추천 보류.*조회 한도.*예보가 관측 조건에 맞지 않는 시간이 있었어요/s)
+  assert.match(hold, /관측 추천 보류.*예보에서 방문할 만한 관측 시간대를 찾지 못했어요/s)
   assert.match(hold, /가장 늦은 시각.*이후 참고 예보/s)
+  assert.match(get('#result').textContent, /지역 예보/)
   assert.doesNotMatch(get('#result').textContent, /차량 길찾기|옷차림|볼거리/)
 })

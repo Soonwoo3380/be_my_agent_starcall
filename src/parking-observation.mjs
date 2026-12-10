@@ -13,8 +13,8 @@ export function mappedDailyAccess(source, openingHours, checkedDate) {
       .map(day => [day, [daily.slice(1)]])) } : { always_open: true }) } }
 }
 
-export function parkingSkyEvidence(point, record, site, input, now) {
-  const measured = assessNakedEyeSite(point, record, now)
+export function parkingSkyEvidence(point, record, site, input, now, geometry) {
+  const measured = assessNakedEyeSite(point, record, now, geometry)
   if (measured.status === 'documented_dark_open_sky' || measured.status === 'sky_below_benchmark' ||
       measured.status === 'sky_view_obstructed') return measured
   if (!site?.same_site || !publishedSource(site.source)) return { status: 'parking_view_unverified' }

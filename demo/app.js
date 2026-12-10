@@ -28,7 +28,12 @@ const gapNames = {
   kakao_parking_limit: '카카오맵 주차장 등록 조회 한도',
   parking_geometry_missing: '일부 주차장 위치·경계 미확인',
   parking_route_unverified: '일부 차량 경로의 주차장 도착 미확인',
+  region_forecast_missing: '일부 지역의 하늘·예보 자료 미확인',
+  region_forecast_limit: '지역 예보 검토 한도',
+  parking_region_limit: '유망 지역의 주차장 조회 한도',
 }
+
+const isParkingSearch = search => search?.parking_only || search?.viewing_goal === 'naked_eye_sky'
 
 function element(tag, className, value) {
   const el = document.createElement(tag)
@@ -219,7 +224,7 @@ function renderJourney(journey, place) {
   return card
 }
 
-function renderSearch(search, expanded = false, selectedCoverage) {
+function renderSearch(search, expanded = false, selectedCoverage, parkingSearch = isParkingSearch(search)) {
   const details = element('details', 'search panel')
   details.open = expanded
   const summary = element('summary', '', '탐색 내역')
@@ -229,20 +234,24 @@ function renderSearch(search, expanded = false, selectedCoverage) {
   const start = dateTime(search.start_at)
   const end = dateTime(search.end_at)
   const scope = search.discovery_scope
+  const count = (value, unit = '곳') => Number.isFinite(value) ? `${value}${unit}` : null
+  const regions = labels => labels?.length ? [...new Set(labels)].join(' · ') : null
   const rows = [
     ['탐색 시간 범위', start && end ? `${start} ~ ${end}` : '확인할 수 있는 예보 구간 없음'],
     ['차량 주행 한도', Number.isFinite(search.max_travel_minutes) ? `${search.max_travel_minutes}분` : null],
-    ['지도 탐색 직선 반경', !search.parking_only && Number.isFinite(search.radius_meters) ? `${number.format(search.radius_meters / 1000)}km` : null],
-    ['탐색 단계', Number.isFinite(scope?.stages_checked) ? `${scope.stages_checked}단계` : null],
-    ['검토 후보 중 가장 먼 지도 거리', scope?.farthest_candidate_meters > 0 ? `약 ${number.format(scope.farthest_candidate_meters / 1000)}km` : null],
-    ['예보 검토 지점', Number.isFinite(search.examined_places) ? `${search.examined_places}곳` : null],
-    ['기상 조건에 맞는 후보', Number.isFinite(search.weather_qualified_places) ? `${search.weather_qualified_places}곳` : null],
+    ['지도 탐색 직선 반경', !parkingSearch && Number.isFinite(search.radius_meters) ? `${number.format(search.radius_meters / 1000)}km` : null],
+    ['지역 예보', count(scope?.regions_checked)],
+    ['예보를 확인한 지역', regions(scope?.forecast_regions)],
+    ['하늘 조건이 유망한 지역', count(scope?.promising_regions)],
+    ['주차장을 검토한 지역', [count(scope?.parking_regions_checked), regions(scope?.parking_regions)].filter(Boolean).join(' · ') || null],
+    ['주차장 후보', parkingSearch ? count(search.discovered_places) : null],
+    ['카카오맵 주차장 확인', parkingSearch ? count(search.kakao_parking_checked) : null],
+    [parkingSearch ? '주차장 예보 검토' : '예보 검토 지점', count(search.examined_places)],
+    ['기상 조건에 맞는 후보', count(search.weather_qualified_places)],
     ['하늘과 시야의 근거', search.sky_evidence ? `${(search.sky_evidence.documented_dark_open_sky ?? 0) +
       (search.sky_evidence.promising_parking_sky ?? 0)}곳` : null],
-    ['차량 경로 조회 시도', (search.parking_only || Number.isFinite(search.radius_meters)) && Number.isFinite(search.driving_routes_checked)
-      ? `${search.driving_routes_checked}건` : null],
-    [search.parking_only ? '야간 주차·관측 조건 통과' : '왕복 접근 조건 통과',
-      Number.isFinite(search.round_trip_qualified_places) ? `${search.round_trip_qualified_places}곳` : null],
+    ['차량 경로 조회 시도', parkingSearch || Number.isFinite(search.radius_meters) ? count(search.driving_routes_checked, '건') : null],
+    [parkingSearch ? '야간 주차·관측 조건 통과' : '왕복 접근 조건 통과', count(search.round_trip_qualified_places)],
     ['확보한 예보의 마지막 시각', search.forecast_checked_to ? dateTime(search.forecast_checked_to) : null],
     ['이후 확보한 참고 예보', search.followup_forecast_checked_to ? dateTime(search.followup_forecast_checked_to) : null],
     ['선택한 장소에서 확보한 예보', selectedCoverage?.length
@@ -255,7 +264,7 @@ function renderSearch(search, expanded = false, selectedCoverage) {
     lines.append(row)
   }
   details.append(lines)
-  const gaps = search.gaps?.map(gap => search.parking_only && gap === 'night_access_unverified'
+  const gaps = search.gaps?.map(gap => parkingSearch && gap === 'night_access_unverified'
     ? '일부 후보의 야간 주차·현장 이용 미확인' : gapNames[gap]).filter(Boolean).join(' · ')
   if (search.incomplete && gaps) details.append(element('p', 'fine-print', gaps))
   if (search.reused_base_weather) details.append(element('p', 'fine-print', '확장 조회에서 빠진 예보 일부는 앞서 확인한 4일 자료를 사용했어요.'))
@@ -281,10 +290,13 @@ function showObservation({ observation, answer }) {
   }
   if (!plan?.place?.name || !dateTime(plan.observe_at)) {
     const heading = status === 'no_plan' ? '관측 추천 보류' : '별부름 답변'
-    const notice = showMessage(heading, reason || answer || '관측 계획을 확인하지 못했어요.', status === 'no_plan' ? 'hold' : '')
-    if (search?.parking_only) {
+    const parkingSearch = isParkingSearch(search)
+    const notice = showMessage(heading, reason || (!parkingSearch && answer) || '관측 계획을 확인하지 못했어요.', status === 'no_plan' ? 'hold' : '')
+    if (parkingSearch) {
       const through = search.forecast_checked_to
-      const count = Number.isFinite(search.examined_places) ? `예보 검토 ${search.examined_places}곳. ` : ''
+      const regions = search.discovery_scope?.regions_checked
+      const count = Number.isFinite(regions) ? `지역 예보 ${regions}곳 검토. ` :
+        Number.isFinite(search.examined_places) ? `예보 검토 ${search.examined_places}곳. ` : ''
       const coverage = through ? `확보한 예보 중 가장 늦은 시각은 ${dateTime(through)}이에요.`
         : '관측에 쓸 예보 범위를 확인하지 못했어요.'
       const incomplete = search.incomplete ? ' 일부 후보의 탐색은 미완료예요.' : ''
@@ -292,7 +304,7 @@ function showObservation({ observation, answer }) {
         ? ` 이후 참고 예보는 ${dateTime(search.followup_forecast_checked_to)}까지 확인했어요.` : ''
       notice.append(element('p', 'fine-print', `${count}${coverage}${followup}${incomplete}`))
     }
-    if (search) result.append(renderSearch(search, !search.parking_only))
+    if (search) result.append(renderSearch(search, !parkingSearch))
     return
   }
 
@@ -359,7 +371,7 @@ function showObservation({ observation, answer }) {
     details.append(element('summary', '', '찾아볼 별과 행성'), renderSky(plan.sky_targets))
     result.append(details)
   }
-  if (search) result.append(renderSearch(search, false, plan.forecast_coverage))
+  if (search) result.append(renderSearch(search, false, plan.forecast_coverage, parkingOnly || isParkingSearch(search)))
 }
 
 function finishLocation(location, message) {

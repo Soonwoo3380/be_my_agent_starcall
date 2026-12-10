@@ -3,7 +3,6 @@ const kst = new Intl.DateTimeFormat('ko-KR', timeOptions)
 const kstWithWeekday = new Intl.DateTimeFormat('ko-KR', { ...timeOptions, weekday: 'short' })
 const kstNight = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'short' })
 const kstTime = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit', hour12: true })
-const distance = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 })
 const when = value => kst.format(new Date(value))
 function whenWindow({ start_at: start, end_at: end }) {
   if (start === end) return when(start)
@@ -35,7 +34,12 @@ const gapLabels = {
   kakao_parking_limit: '카카오맵 주차장 등록 조회 한도',
   parking_geometry_missing: '일부 주차장 위치·경계 미확인',
   parking_route_unverified: '일부 차량 경로의 주차장 도착 미확인',
+  region_forecast_missing: '일부 지역의 하늘·예보 자료 미확인',
+  region_forecast_limit: '지역 예보 검토 한도',
+  parking_region_limit: '유망 지역의 주차장 조회 한도',
 }
+
+const isParkingSearch = search => search?.parking_only || search?.viewing_goal === 'naked_eye_sky'
 
 function describeSearch(search, selectedCoverage) {
   const range = search.end_at ? `${when(search.start_at)}부터 ${when(search.end_at)}까지` : '현재와 요청 시간대를 비교했지만 확인할 예보 구간이 없습니다'
@@ -89,16 +93,31 @@ function describeNakedEyeSky(sky, conditions, window) {
 
 function parkingSearchSummary(search) {
   const scope = search.discovery_scope
-  const area = scope?.farthest_candidate_meters > 0
-    ? `확인한 후보 중 가장 먼 곳은 출발지에서 지도상 약 ${distance.format(scope.farthest_candidate_meters / 1000)}km예요. ` : ''
+  const count = (label, value, unit = '곳') => Number.isFinite(value) ? `${label} ${value}${unit}` : null
+  function names(regions, checked) {
+    if (!regions?.length) return ''
+    const labels = [...new Set(regions)].slice(0, 5)
+    const remaining = (checked ?? regions.length) - labels.length
+    return ` (${labels.map(text).join('·')}${remaining > 0 ? ` 외 ${remaining}곳` : ''})`
+  }
+  const regionCount = count('지역 예보', scope?.regions_checked)
+  const parkingRegions = count('주차장을 검토한 지역', scope?.parking_regions_checked)
+  const checks = [regionCount ? `${regionCount}${names(scope.forecast_regions, scope.regions_checked)}` : count('예보 검토 지점', search.examined_places),
+    count('하늘 조건이 유망한 지역', scope?.promising_regions),
+    parkingRegions && `${parkingRegions}${names(scope.parking_regions, scope.parking_regions_checked)}`,
+    count('주차장 후보', search.discovered_places), count('카카오맵 주차장 확인', search.kakao_parking_checked),
+    count('차량 경로 조회', search.driving_routes_checked, '건')].filter(Boolean).join(' · ')
+  const period = search.start_at && search.end_at ? `${when(search.start_at)}부터 ${when(search.end_at)}까지 검토했어요.` : ''
   const through = search.forecast_checked_to
   const coverage = through
     ? `${search.forecast_days === 14 ? '참고' : '방문 계획 검토용'} 예보 중 가장 늦은 시각은 ${when(through)}이에요.`
     : '관측에 쓸 예보 범위를 확인하지 못했어요.'
   const followup = search.followup_forecast_checked_to
-    ? ` 이후 참고 예보는 ${when(search.followup_forecast_checked_to)}까지 확인했어요.` : ''
-  const incomplete = search.incomplete ? ' 일부 후보의 탐색은 미완료예요.' : ''
-  return `**확인 범위** 예보 검토 지점 ${search.examined_places}곳. ${area}${coverage}${followup}${incomplete}`
+    ? `이후 참고 예보는 ${when(search.followup_forecast_checked_to)}까지 확인했어요.` : ''
+  const gaps = search.gaps?.map(reason => reason === 'night_access_unverified'
+    ? '일부 후보의 야간 주차·현장 이용 미확인' : gapLabels[reason]).filter(Boolean).join(' · ')
+  const incomplete = search.incomplete ? gaps ? `탐색 미완료 (${gaps}).` : '일부 후보의 탐색은 미완료예요.' : ''
+  return ['**확인 범위**', period, checks ? `${checks}.` : '', coverage, followup, incomplete].filter(Boolean).join(' ')
 }
 
 function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search }, originLine) {
@@ -136,7 +155,8 @@ function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search
     highlights?.length && `**볼거리 · ${when(plan.observe_at)} 기준**\n${highlights.join('\n')}`,
     later && [`**기다리면** ${whenWindow(later.window)}에 ${text(later.place.name)}에서 볼 만해요.`, waitReason].filter(Boolean).join(' '),
     plan.forecast_recheck_recommended && '출발 전에 구름과 강수 예보를 다시 확인해 주세요.',
-    `확인한 후보 중${status === 'observe_today' ? ' 오늘' : ''} 차량 이동이 가장 짧아요.${search.incomplete ? ' 일부 후보는 확인을 마치지 못했어요.' : ''}`,
+    `확인한 후보 중${status === 'observe_today' ? ' 오늘' : ''} 차량 이동이 가장 짧아요.`,
+    search && parkingSearchSummary(search),
   ].filter(Boolean).join('\n\n')
 }
 
@@ -147,11 +167,11 @@ export function formatObservationPlan(result) {
   if (recheck) {
     const day = kstNight.format(new Date(recheck.observing_night + 'T00:00:00+09:00'))
     return [`**${day} 밤 · ${text(recheck.place.name)}는 예보를 다시 확인할 후보예요.**`,
-      result.reason, originLine, search?.parking_only ? parkingSearchSummary(search) :
+      result.reason, originLine, isParkingSearch(search) ? parkingSearchSummary(search) :
         search ? describeSearch(search, recheck.forecast_coverage) : null].filter(Boolean).join('\n\n')
   }
   if (!plan) {
-    return [result.reason, search?.parking_only ? parkingSearchSummary(search) : search ? describeSearch(search) : null,
+    return [result.reason, isParkingSearch(search) ? parkingSearchSummary(search) : search ? describeSearch(search) : null,
       originLine].filter(Boolean).join('\n\n')
   }
   if (plan.journey?.parking_only) return formatParkingPlan(result, originLine)
@@ -197,6 +217,7 @@ export function formatObservationPlan(result) {
   const { primary, additional } = targets ?? {}
   if (primary) lines.push(`**먼저 볼 별** ${primary.name} · ${primary.direction} 하늘의 고도 약 ${primary.altitude_deg}°를 보세요.`)
   if (additional?.length) lines.push(`**함께 볼 수 있는 대상** ${additional.map(item => `${item.name} (${item.direction} ${item.altitude_deg}°)`).join(', ')}.`)
-  if (search.incomplete || Number.isFinite(search.radius_meters)) lines.push(describeSearch(search, plan.forecast_coverage))
+  if (isParkingSearch(search)) lines.push(parkingSearchSummary(search))
+  else if (search.incomplete || Number.isFinite(search.radius_meters)) lines.push(describeSearch(search, plan.forecast_coverage))
   return lines.join('\n\n')
 }

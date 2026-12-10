@@ -10,10 +10,9 @@
       "unit": "mag/arcsec²",
       "observed_on": "2015-02-19",
       "position": { "lat": 36.83008333, "lng": 129.26961111 },
-      "applicable_offset_m": 39,
       "site_correlation_source": "https://www.ecotour.go.kr/front/board/area/detail/1197",
       "source": "https://darksky.org/app/uploads/2015/10/Yeongyang_IDSP_application.pdf#page=47",
-      "scope": "천문대 조사 지점의 맑은 밤 측정값. 앞마당 보행 지점에서 약 39m 떨어져 있음",
+      "scope": "천문대 조사 지점의 맑은 밤 측정값. 앞마당 보행 지점과 측정 좌표는 별도임",
       "position_note": "원문 0.1초각 표기. 설치 오차 및 보행 지점 당일 실측 미확인"
     },
     "site": {

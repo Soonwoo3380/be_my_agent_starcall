@@ -57,17 +57,23 @@ test('distinguishes missing parking registrations from unverified Kakao results'
     { status: 'unavailable', reason: 'kakao-key-missing' })
 })
 
-test('the packaged sky inventory covers mainland and island cells without loading parking data', async () => {
+test('the packaged sky inventory separates ferry-only main islands without loading parking data', async () => {
   let snapshotReads = 0
   const providers = createProviders({ snapshotLoader: () => { snapshotReads++; return readSnapshot() },
     clock: () => Date.parse('2026-12-10T12:00:00+09:00') })
   const origin = { lat: 35.821, lng: 128.643 }
   const regions = await providers.parkingRegions(origin, signal)
+  const jeju = await providers.parkingRegions({ lat: 33.4996, lng: 126.5312 }, signal)
+  const ulleung = await providers.parkingRegions({ lat: 37.484, lng: 130.901 }, signal)
   assert.equal(snapshotReads, 0)
   assert.equal(regions[0].id, parkingRegionId(origin))
   const cellAt = (lat, lng) => regions.find(region => region.id === parkingRegionId({ lat, lng }))
-  assert.ok(cellAt(37.484, 130.901), 'Ulleungdo has an independent land cell')
-  assert.equal(cellAt(33.30739065, 126.4544826)?.publishedSite, true, 'Jeju has the documented parking area')
+  assert.equal(cellAt(37.484, 130.901), undefined)
+  assert.equal(cellAt(33.30739065, 126.4544826), undefined)
+  assert.ok(cellAt(34.88, 128.62), 'a bridge-connected coastal island stays eligible')
+  assert.ok(ulleung.some(region => region.id === parkingRegionId({ lat: 37.484, lng: 130.901 })))
+  assert.ok(jeju.some(region => region.publishedParking.some(site => site.parking.name.includes('거린사슴'))))
+  assert.ok(!jeju.some(region => region.id === parkingRegionId(origin)))
 
   const hwangmaeCell = cellAt(35.4816774, 127.9824555)
   assert.equal(hwangmaeCell?.publishedSite, true)
@@ -81,4 +87,35 @@ test('the packaged sky inventory covers mainland and island cells without loadin
   const footprint = providers.parkingGeometry(documented.parking, Date.parse('2026-12-10T12:00:00+09:00'))
   assert.ok(footprint?.bounds)
   assert.equal(footprint.contains(documented.parking), true)
+})
+
+test('validates an outside Kakao pin only with a documented PK6 ID, exact name and road address', async t => {
+  const roadAddress = '경남 합천군 황매산공원길 331'
+  const registration = { id: '12345', road_address: roadAddress }
+  let response = { ...mapPlace, x: '127.9832', road_address_name: roadAddress }
+  const calls = t.mock.method(globalThis, 'fetch', url => {
+    const keyword = url.pathname.endsWith('/keyword.json')
+    assert.equal(url.searchParams.get('category_group_code'), 'PK6')
+    if (keyword) assert.equal(url.searchParams.get('query'), candidate.name)
+    return Response.json({ meta: { is_end: true }, documents: keyword ? [response] : [] })
+  })
+  const makeProviders = () => createProviders({ env: { KAKAO_REST_API_KEY: 'test-key' } })
+  const generic = await makeProviders().confirmKakaoParking(candidate, signal, geometry)
+  assert.equal(generic.status, 'unlisted')
+  assert.equal(calls.mock.callCount(), 1)
+  const documented = await makeProviders().confirmKakaoParking(candidate, signal, geometry, registration)
+  assert.equal(documented.status, 'verified')
+  assert.equal(documented.place.id, '12345')
+  assert.equal(geometry.contains(documented.place), false)
+
+  for (const other of [
+    { id: '9988', place_url: 'http://place.map.kakao.com/9988' },
+    { road_address_name: '경남 합천군 황매산공원길 22' },
+    { place_name: '다른 주차장' },
+  ]) {
+    const original = response
+    response = { ...response, ...other }
+    assert.equal((await makeProviders().confirmKakaoParking(candidate, signal, geometry, registration)).status, 'unlisted')
+    response = original
+  }
 })

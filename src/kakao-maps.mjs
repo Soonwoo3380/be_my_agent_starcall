@@ -68,17 +68,15 @@ export function createKakaoMaps(env, clock) {
     })
   }
 
-  async function parkingPlaces({ west, south, east, north }, signal) {
+  async function parkingLookup(kind, parameters, signal) {
     signal.throwIfAborted()
-    const key = `${west},${south},${east},${north}`
+    const key = `${kind}:${parameters}`
     const cached = parkingLookups.get(key)
     const age = cached ? clock() - cached.at : Infinity
     if (age >= 0 && age < parkingCacheLifetimeMs) return cached.value
 
-    // Search the mapped parking footprint's rectangle, independent of the
-    // departure point and Kakao's distance sort.
-    const url = new URL('https://dapi.kakao.com/v2/local/search/category.json')
-    url.search = new URLSearchParams({ category_group_code: parkingCategory, rect: key, size: '15' }).toString()
+    const url = new URL(`https://dapi.kakao.com/v2/local/search/${kind}.json`)
+    url.search = parameters.toString()
     const result = await request(url, localKey, signal)
     if (!Array.isArray(result?.documents) || typeof result.meta?.is_end !== 'boolean') throw failure('kakao-parking-response')
     const places = result.documents.flatMap(item => {
@@ -88,12 +86,22 @@ export function createKakaoMaps(env, clock) {
       if (item?.category_group_code !== parkingCategory || !id || typeof item.place_url !== 'string' ||
           parkingPlaceUrl.exec(item.place_url)?.[1] !== id ||
           !name || !validPoint(lng, lat)) return []
-      return [{ id, name, lat, lng, url: `https://place.map.kakao.com/${id}` }]
+      return [{ id, name, lat, lng, url: `https://place.map.kakao.com/${id}`,
+        ...(kind === 'keyword' && { road_address: typeof item.road_address_name === 'string' ? item.road_address_name : '' }) }]
     })
     const value = { places, complete: result.meta.is_end && places.length === result.documents.length }
     if (parkingLookups.size >= 64) parkingLookups.delete(parkingLookups.keys().next().value)
     parkingLookups.set(key, { at: clock(), value })
     return value
+  }
+
+  function parkingPlaces({ west, south, east, north }, signal) {
+    return parkingLookup('category', new URLSearchParams({ category_group_code: parkingCategory,
+      rect: `${west},${south},${east},${north}`, size: '15' }), signal)
+  }
+
+  function parkingPlacesByName(query, signal) {
+    return parkingLookup('keyword', new URLSearchParams({ category_group_code: parkingCategory, query, size: '15' }), signal)
   }
 
   async function drive(origin, destination, signal, fastest) {
@@ -127,5 +135,5 @@ export function createKakaoMaps(env, clock) {
     return value
   }
 
-  return { places, parkingPlaces, drive }
+  return { places, parkingPlaces, parkingPlacesByName, drive }
 }

@@ -6,6 +6,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createServer } from '../src/server.mjs'
 import { assessNakedEyeSite, moonlessObservationSlots } from '../src/naked-eye-sky.mjs'
 import { parkingVisitAccess } from '../src/parking-observation.mjs'
+import { createProviders } from '../src/providers.mjs'
+import { parkingRegionId } from '../src/parking-regions.mjs'
 import realParkingSites from '../data/parking-observation-sites.json' with { type: 'json' }
 
 const now = Date.parse('2026-12-08T17:00+09:00')
@@ -748,6 +750,44 @@ test('unregistered sites can be promising using their public view and valid nigh
   }
 })
 
+test('mainland and Jeju requests reach their own regional lot with the same fixed forecast and drive', async t => {
+  const mainland = { name: '합성 내륙 관측 주차장', lat: 35.48, lng: 127.98 }
+  const island = { name: '합성 제주 관측 주차장', lat: 33.31, lng: 126.45 }
+  const sites = [mainland, island]
+  const origins = new Map([
+    ['범물2동', { name: '범물2동', lat: 35.8175, lng: 128.6434 }],
+    ['제주시청', { name: '제주시청', lat: 33.4996, lng: 126.5312 }],
+  ])
+  const regionalProvider = createProviders({ clock: () => now })
+  for (const [index, [input, start]] of [...origins].entries()) {
+    const expected = sites[index]
+    const { plan, calls } = await fixture(t, {
+      sites, records: sites.map(point => proof(point)), routeMinutes: () => 35,
+      overrides: {
+        async resolve(name) {
+          assert.equal(name, input)
+          return start
+        },
+        async parkingRegions(point, signal) {
+          const regions = await regionalProvider.parkingRegions(point, signal)
+          return sites.flatMap(site => {
+            const region = regions.find(row => row.id === parkingRegionId(site))
+            return region ? [{ ...region, ...site, id: key(site) }] : []
+          })
+        },
+      },
+    })
+    const result = await plan({ ...request, origin: input })
+    assert.equal(result.status, 'observe_today')
+    assert.deepEqual(calls.parking, [key(expected)])
+    assert.deepEqual(calls.routes, [key(expected)])
+    assert.deepEqual(calls.events.slice(0, 5), ['region-forecast', 'parking-discovery', 'kakao-parking', 'parking-forecast', 'vehicle-route'])
+    assert.equal(result.search.matched_parking_outcomes[0].forecast_status, 'checked')
+    assert.equal(result.plan.place.name, expected.name)
+    assert.ok(result.answer.includes(result.plan.journey.maps.driving))
+  }
+})
+
 test('documented parking is required and the route must end there', async t => {
   const badParking = await fixture(t, { sites: [near], overrides: {
     async parkingCandidatesInRegion() { return { available: true, candidates: [{ parking: { ...near, kind: 'facility' } }] } },
@@ -755,12 +795,25 @@ test('documented parking is required and the route must end there', async t => {
   assert.equal((await badParking.plan()).status, 'no_plan')
   assert.equal(badParking.calls.routes.length, 0)
 
-  const wrongEndpoint = await fixture(t, { sites: [near], overrides: {
-    async route() { return { status: 'route_found', duration_seconds: 1300, road_endpoint: { ...near, lng: near.lng + 0.01 } } },
-  } })
-  const result = await wrongEndpoint.plan()
-  assert.equal(result.status, 'no_plan')
-  assert.ok(result.search.gaps.includes('parking_route_unverified'))
+  const offsetPin = { ...near, id: '1', lng: near.lng + 0.01, url: 'https://place.map.kakao.com/1' }
+  for (const roadEndpoint of [near, offsetPin]) {
+    const setup = await fixture(t, { sites: [near], overrides: {
+      async confirmKakaoParking() { return { status: 'verified', place: offsetPin } },
+      async route(_, destination) {
+        assert.equal(destination.lng, offsetPin.lng)
+        return { status: 'route_found', duration_seconds: 1300, road_endpoint: roadEndpoint }
+      },
+    } })
+    const result = await setup.plan()
+    if (roadEndpoint === near) {
+      assert.equal(result.status, 'observe_today')
+      assert.equal(result.plan.place.name, near.name)
+    } else {
+      assert.equal(result.status, 'no_plan')
+      assert.ok(result.search.gaps.includes('parking_route_unverified'))
+      assert.match(result.answer, /차량 경로가 주차장 안까지 이어지는지 확인하지 못했어요/)
+    }
+  }
 })
 
 test('published parking exit restrictions block a visit even if the view remains open', async t => {
@@ -902,6 +955,8 @@ test('different lots can explain a driving limit breach and missing nighttime ac
   assert.deepEqual(result.search.parking_candidate_outcomes, { night_access_unverified: 1, driving_limit: 1 })
   assert.match(result.answer, /1곳은 주행 한도 30분을 초과했어요/)
   assert.match(result.answer, /1곳은 관측 시간의 야간 진입·출차나 현장 이용 여부를 확인하지 못했어요/)
+  assert.match(result.answer, /합성 가까운 관측지[^\n]+야간 진입·출차/)
+  assert.match(result.answer, /합성 산간 관측지[^\n]+주행 한도 30분을 초과/)
 })
 
 test('a matched lot keeps its own pre-route reason when a longer forecast checks other regions', async t => {

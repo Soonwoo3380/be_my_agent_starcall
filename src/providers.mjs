@@ -12,7 +12,7 @@ import { observingNaturalSpots } from '../core/observing-natural-spots.ts'
 import publishedNightRoutes from '../data/published-night-routes.json' with { type: 'json' }
 import nakedEyeSites from '../data/naked-eye-sites.json' with { type: 'json' }
 import parkingObservationSites from '../data/parking-observation-sites.json' with { type: 'json' }
-import { createParkingRegions, indexParkingSnapshot, parkingRegionId, sameSiteView } from './parking-regions.mjs'
+import { createParkingRegions, createParkingRoadAreas, indexParkingSnapshot, parkingRegionId, sameSiteView } from './parking-regions.mjs'
 import { attireWeatherFields, baseForecastDays, extendedForecastDays, recheckForecastDays, weatherFields } from './observation-horizon.mjs'
 
 export { weatherFields }
@@ -82,7 +82,7 @@ const namedSites = [
 export function createProviders({ env = process.env, clock = Date.now, snapshotLoader = readSnapshot,
   boundaryLoader = readLandBoundary, lodgingLoader = readLodging } = {}) {
   const kakao = createKakaoMaps(env, clock)
-  const parkingRegionsByBoundary = new WeakMap()
+  const parkingAreasByBoundary = new WeakMap()
   const parkingIndexesBySnapshot = new WeakMap()
   async function resolve(location, signal) {
     if (typeof location !== 'string') return {
@@ -209,7 +209,7 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
         source: snapshotSource(lodging), places: rows.stays.slice(0, 5) } : { status: 'not_requested' } }
   }
 
-  async function confirmKakaoParking(point, signal, geometry = mappedParkingAt(point, clock())) {
+  async function confirmKakaoParking(point, signal, geometry = mappedParkingAt(point, clock()), documentedRegistration) {
     signal.throwIfAborted()
     if (!geometry?.accessible || !geometry.bounds) return { status: 'unavailable', reason: 'parking-geometry-unavailable' }
 
@@ -225,6 +225,26 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
     const inside = lookup.places.filter(geometry.contains)
     const namedInside = inside.filter(exactName)
     const matches = new Map((namedInside.length ? namedInside : inside).map(place => [place.id, place]))
+    if (documentedRegistration) {
+      const inLot = matches.get(documentedRegistration.id)
+      if (inLot && exactName(inLot)) return { status: 'verified', place: inLot }
+      try {
+        // Public documentation ties this lot to a specific Kakao registration.
+        // A pin outside OSM still needs an actual route ending inside the lot.
+        const named = await kakao.parkingPlacesByName(point.name, signal)
+        const registered = named.places.find(place => place.id === documentedRegistration.id && exactName(place) &&
+          sameAddress(place.road_address, documentedRegistration.road_address))
+        if (registered) {
+          const { road_address, ...place } = registered
+          return { status: 'verified', place }
+        }
+        return named.complete && lookup.complete ? { status: 'unlisted' } :
+          { status: 'unavailable', reason: 'kakao-parking-lookup-incomplete' }
+      } catch (error) {
+        signal.throwIfAborted()
+        return { status: 'unavailable', reason: error.reason ?? 'kakao-parking-unavailable' }
+      }
+    }
     if (matches.size === 1) return { status: 'verified', place: matches.values().next().value }
     if (matches.size > 1) return { status: 'unavailable', reason: 'kakao-parking-ambiguous' }
     return lookup.complete ? { status: 'unlisted' } : { status: 'unavailable', reason: 'kakao-parking-lookup-incomplete' }
@@ -247,11 +267,18 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
       const boundary = await boundaryLoader().catch(() => null)
       signal.throwIfAborted()
       if (!boundary) return []
-      if (!parkingRegionsByBoundary.has(boundary)) {
+      if (!parkingAreasByBoundary.has(boundary)) parkingAreasByBoundary.set(boundary, createParkingRoadAreas(boundary))
+      const areas = parkingAreasByBoundary.get(boundary)
+      const area = areas.roadArea(origin)
+      if (!areas.regions.has(area)) {
+        const includesParking = point => areas.roadArea(point) === area
         const labels = namedSites.map(site => ({ ...site, area: site.address.split(/\s+/).slice(0, 2).join(' ') }))
-        parkingRegionsByBoundary.set(boundary, createParkingRegions(boundary, labels, parkingObservationSites))
+        const cells = createParkingRegions(areas.boundaryFor(area), labels.filter(includesParking),
+          parkingObservationSites.filter(site => includesParking(site.parking)))
+        for (const region of cells.values()) region.includesParking = includesParking
+        areas.regions.set(area, cells)
       }
-      const cells = parkingRegionsByBoundary.get(boundary)
+      const cells = areas.regions.get(area)
       const originId = parkingRegionId(origin)
       const originRegion = cells.get(originId)
       const regions = [...cells.values()].filter(region => region.id !== originId)
@@ -270,14 +297,15 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
     async parkingCandidatesInRegion(region, signal) {
       const snapshot = await snapshotLoader().catch(() => null)
       signal.throwIfAborted()
-      const published = parkingObservationSites.filter(({ parking }) => parkingRegionId(parking) === region.id)
+      const published = region.publishedParking ??
+        parkingObservationSites.filter(({ parking }) => parkingRegionId(parking) === region.id)
       const byParking = new Map(published.map(row => [row.parking.url, row]))
       if (!snapshot) return { candidates: [...byParking.values()], incomplete: true, available: false }
       if (!parkingIndexesBySnapshot.has(snapshot)) parkingIndexesBySnapshot.set(snapshot, indexParkingSnapshot(snapshot))
       const { lots, views } = parkingIndexesBySnapshot.get(snapshot)
       const at = clock()
       for (const parking of lots.get(region.id) ?? []) {
-        if (byParking.has(parking.url)) continue
+        if (byParking.has(parking.url) || region.includesParking && !region.includesParking(parking)) continue
         const geometry = mappedParkingAt(parking, at)
         byParking.set(parking.url, { parking, site: sameSiteView(geometry, views), geometry })
       }

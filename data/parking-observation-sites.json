@@ -41,6 +41,12 @@
       "lng": 127.9824555,
       "url": "https://www.openstreetmap.org/way/1216965800"
     },
+    "kakao_registration": {
+      "id": "690862961",
+      "road_address": "경남 합천군 가회면 황매산공원길 331",
+      "source": "https://place.map.kakao.com/690862961",
+      "checked_date_kst": "2026-12-10"
+    },
     "site": {
       "same_site": true,
       "viewing_area": "정상주차장 부지 안 시야가 트인 곳",

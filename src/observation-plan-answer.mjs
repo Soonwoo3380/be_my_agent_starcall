@@ -140,9 +140,6 @@ export function parkingHoldConclusion(search) {
 export function parkingHoldDetail(search) {
   const matched = search.matched_parking_outcomes
   if (!matched?.length || search.forecast_days === 14) return null
-  const beforeRoute = matched.filter(lot => !lot.route_lookup_attempted)
-  const lot = beforeRoute.find(lot => lot.reasons.length) ?? beforeRoute[0]
-  if (!lot) return null
   const reasons = {
     night_access_unverified: '해당 시간의 야간 진입·출차 또는 주차장 이용 근거를 확인하지 못했어요.',
     night_access_closed: '확인한 관측 시간과 주차장 이용 시간이 맞지 않았어요.',
@@ -156,9 +153,21 @@ export function parkingHoldDetail(search) {
     moonlit_window: '주차장을 이용할 수 있는 시간에 달빛 조건이 맞지 않았어요.',
     observation_window_unconfirmed: '관측에 쓸 어두운 시간대를 확인하지 못했어요.',
     driving_route_limit: '차량 경로 조회 한도에 도달했어요.',
+    route_data_missing: '이 주차장까지의 차량 경로를 확인하지 못했어요.',
+    parking_route_unverified: '차량 경로가 주차장 안까지 이어지는지 확인하지 못했어요.',
+    driving_limit: `차량 경로가 주행 한도 ${search.max_travel_minutes}분을 초과했어요.`,
+    arrival_too_late: '관측 시간에 맞춰 도착할 수 없었어요.',
   }
-  const reason = lot.reasons.map(code => reasons[code]).find(Boolean) ?? '경로 조회로 넘어가지 못한 이유는 확인하지 못했어요.'
-  return `카카오맵 등록이 일치한 ${lot.name}의 ${lot.forecast_days}일 예보 검토 결과예요. ${reason}`
+  const findings = matched.flatMap(lot => {
+    const reason = lot.reasons.map(code => reasons[code]).find(Boolean)
+    if (!reason) return []
+    const name = text(lot.name)
+    const review = lot.forecast_status === 'checked' ? `의 ${lot.forecast_days}일 예보 검토 결과예요.` : '의 검토 결과예요.'
+    return [`카카오맵 등록이 일치한 ${name}${review} ${reason}`]
+  })
+  if (findings.length) return findings.slice(0, 2).join('\n')
+  const lot = matched.find(lot => !lot.route_lookup_attempted)
+  return lot ? `카카오맵 등록이 일치한 ${text(lot.name)}의 차량 경로 조회로 넘어가지 못한 이유는 확인하지 못했어요.` : null
 }
 
 function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search }, originLine) {

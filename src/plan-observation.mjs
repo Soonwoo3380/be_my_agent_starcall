@@ -365,7 +365,7 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
     if (!shared.parkingChecks.has(key)) {
       if (shared.parkingChecks.size >= parkingLookupLimit) { gap('kakao_parking_limit'); return null }
       if (!providers.confirmKakaoParking) { gap('kakao_parking_unavailable'); return null }
-      const lookup = Promise.resolve().then(() => providers.confirmKakaoParking(point, signal, item.geometry))
+      const lookup = Promise.resolve().then(() => providers.confirmKakaoParking(point, signal, item.geometry, item.candidate.kakao_registration))
         .then(result => {
           shared.listingOutcomes.set(key, result)
           return result

@@ -105,7 +105,11 @@ python tools/build-walk.py south-korea-261201.osm.pbf data/kr-walk-tiles
 
 주변 야간광을 먼저 비교하고 해당 주차장의 예보와 현장 공개 근거를 함께 봅니다. 실측이 없는 유망 주차장에는 기존 관측 점수 정책의 밝은 야간광 참고값을 선별에 재사용합니다. 월간 자료는 관측·주변 샘플·최신성 정책을 적용하며, 연간 자료를 쓸 때는 양수인 중앙 픽셀과 누락 없는 3×3 범위가 있어야 합니다. 이 기준은 밝은 조명의 영향을 받을 수 있는 후보를 거르는 제품 기준입니다. 하늘 밝기나 실제 별 가시성으로 환산하지 않습니다.
 
+배편을 제외하는 자동차 길찾기의 탐색 범위에 제주와 울릉 본섬을 별도로 적용합니다. 육지 자료의 본섬 경계를 사용하며, 다른 연안 섬은 도로 연결 가능성이 있어 후보로 남깁니다. 추천 전에는 카카오 차량 경로의 실제 도착점이 등록한 주차장 부지에 들어오는지 확인합니다.
+
 **황매산 정상주차장(경남 합천).** 2026-12-09 KST에 24시간 주차 운영, 무인정산 출차, 정상주차장에서의 별 관측과 주변 유도등에 관한 공개 자료를 대조했습니다. 별 볼 자리는 같은 공개 자료에 명시된 정상주차장 부지 자체입니다. 관광휴게소와 전망데크의 운영시간은 적용하지 않습니다. OSM 주차장 표면에서 차량 경로 도착점을 확인하도록 등록했습니다. 당일 도로 통제와 현장 맨눈 가시성은 미확인입니다. [24시간 운영 및 무인 출차](https://www.gne.go.kr/magazine/user/bbs/BD_selectBbs.do?q_bbsDocNo=2559308&q_bbsSn=1392) · [정상주차장 주변 야간 관측과 유도등](https://www.shop.or.kr/bbs/board.php?bo_table=news&page=857&wr_id=11366) · [관광안내소와 정상주차장](https://access.visitkorea.or.kr/opentour/detail.do?cotId=91c5c6c1-3fbd-48a8-ae6e-12c5d942b392) · [주차장](https://www.openstreetmap.org/way/1216965800)
+
+2026-12-10 KST에 황매산 정상주차장의 카카오 주차장 장소 ID, 이름, 도로명 주소를 한국관광공사의 주차장 안내와 대조했습니다. 카카오 표시 핀은 OSM 주차장 폴리곤 밖에 있으며, 같은 핀에 대한 카카오 차량 경로의 실제 도착점은 폴리곤 안으로 확인됐습니다. 다시 조회할 때도 세 가지 등록 정보와 실제 차량 경로 도착점을 확인합니다. [카카오맵 등록](https://place.map.kakao.com/690862961) · [한국관광공사 주차장 안내](https://access.visitkorea.or.kr/opentour/detail.do?cotId=91c5c6c1-3fbd-48a8-ae6e-12c5d942b392)
 
 전망 지점의 운영시간·출입 제한을 담은 `parking-viewpoint-hours.json`은 위와 동일한 전국 Geofabrik PBF와 복제 시각을 사용합니다. © OpenStreetMap contributors, [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)입니다. 복제 시각이 일치하는 자료에서만 운영 태그를 적용합니다. 함께 조회한 주차장과 전망 지점의 운영 근거는 각각 판정합니다.
 

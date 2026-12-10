@@ -37,6 +37,36 @@ function sampleLand(polygon, bounds, extent) {
   return null
 }
 
+export function createParkingRoadAreas(boundary) {
+  // Route requests avoid ferries. Separate the documented ferry-only main
+  // islands, while leaving coastal islands eligible for bridge routes.
+  const polygons = boundary.geometry.coordinates
+  const anchors = [
+    { area: 'jeju', lat: 33.36, lng: 126.53 },
+    { area: 'ulleung', lat: 37.49, lng: 130.90 },
+  ]
+  const islands = new Map()
+  for (const { area, ...point } of anchors) {
+    const polygon = polygons.find(([outer]) => inRing(point, outer))
+    if (polygon) islands.set(polygon, { area, bounds: polygonBounds(polygon[0]) })
+  }
+  function roadArea(point) {
+    for (const [[outer, ...holes], { area, bounds }] of islands) {
+      if (point.lng < bounds.west || point.lng > bounds.east || point.lat < bounds.south || point.lat > bounds.north) continue
+      if (inRing(point, outer) && !holes.some(hole => inRing(point, hole))) return area
+    }
+    return 'mainland_and_coastal_islands'
+  }
+  return {
+    roadArea,
+    boundaryFor(area) {
+      return { geometry: { ...boundary.geometry,
+        coordinates: polygons.filter(polygon => (islands.get(polygon)?.area ?? 'mainland_and_coastal_islands') === area) } }
+    },
+    regions: new Map(),
+  }
+}
+
 export function createParkingRegions(boundary, labels, publishedSites) {
   const cells = new Map()
   const names = new Map(labels.map(site => [parkingRegionId(site), site.area]))

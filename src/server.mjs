@@ -23,13 +23,13 @@ const outputBase = {
 const toolSpecs = {
   plan_stargazing: {
     title: '별 관측 계획 한 번에 찾기',
-    description: '일반적인 별 보기 요청은 viewing_goal=naked_eye_sky로 한 번 호출하세요. 차량 길찾기의 목적지는 그 자리에서 별 보기 유망하고 야간에 이용 가능한 실제 주차장입니다. 오늘 가능한 곳을 우선한 뒤 다른 날을 검토합니다. 장소명이나 동의 후 받은 좌표를 origin에 넣으세요. 운전 한도는 사용자가 지정한 경우에만 보내세요. 8~14일 예보는 다시 확인할 참고 정보입니다. parking_only 추천은 관측 계획, 가는 길과 출차, 도구가 제공한 옷차림과 볼거리 순서로 안내하세요. 출차 근거를 보존하고 도보 경로는 추가하지 마세요. 보류 사유는 도구가 확인한 그대로 전달하세요. 밝은 별과 천체 중심 계획은 viewing_goal을 생략합니다.',
+    description: '일반적인 별 보기 요청은 viewing_goal=naked_eye_sky로 한 번 호출하세요. 자동차 이동을 기본으로 두고, 그 자리에서 별 보기 유망하고 야간에 이용 가능한 카카오맵 등록 주차장을 차량 길찾기의 목적지로 사용합니다. 오늘 가능한 곳을 우선한 뒤 다른 날을 검토합니다. 장소명이나 동의 후 받은 좌표를 origin에 넣으세요. 운전 한도는 사용자가 지정한 경우에만 보내세요. 8~14일 예보는 다시 확인할 참고 정보입니다. parking_only 추천은 관측 계획, 도구의 분 단위 주행 시간과 권장 출발 시각, 차량 길찾기와 출차, 옷차림과 볼거리 순서로 안내하세요. 출차 근거를 보존하고 도보 경로는 생략하세요. 보류 사유와 검증된 대안은 도구가 확인한 그대로 전달하세요. 밝은 별과 천체 중심 계획은 viewing_goal을 생략합니다.',
     input: z.strictObject({ origin: location.optional(),
       viewing_goal: z.literal('naked_eye_sky').optional().describe('일반적인 별 보기 요청에서 별이 많이 보일 만한 넓은 밤하늘을 찾을 때 설정'),
       travel_mode: z.enum(['car', 'walk', 'bicycle', 'transit']).optional(),
       max_travel_minutes: z.number().int().min(1).max(180).optional().describe('사용자가 지정한 편도 주행 한도, 주차 후 도보는 별도. 차량 한도가 없으면 생략해 가까운 범위부터 탐색'),
       exclude_origin: z.boolean().optional().describe('출발지와 다른 관측 목적지를 요청했을 때 true. 기본 false로 출발지도 후보에 포함합니다.'),
-      search_radius_km: z.number().positive().max(80).optional().describe('직선 탐색 반경. 이동 한도는 별도로 적용합니다.'),
+      search_radius_km: z.number().positive().optional().describe('기존 천체 중심 계획의 직선 탐색 반경. 맨눈 주차 관측에는 생략하세요.'),
       depart_at: instant.optional().describe('사용자가 출발 시각을 정한 경우에만 전달'),
       observe_at: instant.optional().describe('사용자가 정한 단일 관측 시각. 시간대 시작·종료와 함께 보내지 않음'),
       observe_from: instant.optional().describe('사용자가 지정한 관측 시작 시각'),

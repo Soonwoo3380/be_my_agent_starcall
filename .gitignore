@@ -19,6 +19,7 @@ AGENTS.md
 !/test/observation-walk-coverage.test.mjs
 !/test/naked-eye-planning.test.mjs
 !/test/demo-location.test.mjs
+!/test/kakao-parking.test.mjs
 /scripts/
 /reports/
 /data/validation/

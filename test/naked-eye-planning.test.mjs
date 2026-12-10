@@ -28,7 +28,7 @@ async function fixture(t, { sites = [near, far], records = [proof(origin, 18), p
   visibility = () => 24_000, connected = () => true, recordedForecastDays = 7,
   publicView = false, routeMinutes = point => point.lat > 35.7 ? 25 : 45, onForecast = () => {},
   discoveryIncomplete = false, overrides = {} } = {}) {
-  const calls = { routes: [], radii: [], days: [] }
+  const calls = { routes: [], radii: [], days: [], parking: [] }
   const evidence = new Map(records.map(record => [key(record.observationCoordinates), record]))
   function rows(points, forecastDays) {
     const time = Array.from({ length: Math.min(forecastDays, recordedForecastDays) * 24 }, (_, i) =>
@@ -67,6 +67,12 @@ async function fixture(t, { sites = [near, far], records = [proof(origin, 18), p
       }) }
     },
     parkingGeometry(point) { return { accessible: true, contains: value => value && key(value) === key(point) } },
+    async confirmKakaoParking(point) {
+      calls.parking.push(key(point))
+      const id = String(sites.findIndex(site => key(site) === key(point)) + 1)
+      return { status: 'verified', place: { id, name: point.name, lat: point.lat, lng: point.lng,
+        url: `https://place.map.kakao.com/${id}` } }
+    },
     nakedEyeEvidence(point) { return evidence.get(key(point)) },
     observationWalk() { assert.fail('Parking-only routing must never use a walk') },
     async route(_, parking) {
@@ -97,7 +103,7 @@ test('the same clear city data now picks a dark, accessible site for the general
   assert.equal(result.status, 'observe_today')
   assert.equal(result.plan.place.name, near.name)
   assert.equal(result.search.parking_only, true)
-  assert.deepEqual(calls.radii, [20_000, 40_000, 80_000])
+  assert.deepEqual(calls.radii.slice(0, 4), [20_000, 40_000, 80_000, 160_000])
   assert.equal(result.plan.sky_quality.measurement.value, 21.45)
   assert.equal(result.plan.sky_quality.moonless_window, true)
   assert.equal(result.plan.journey.reference_only, true)
@@ -110,7 +116,8 @@ test('the same clear city data now picks a dark, accessible site for the general
   assert.ok(result.plan.sky_targets.primary.name)
   assert.match(result.answer, /^\*\*합성 가까운 관측지/)
   assert.match(result.answer, /맨눈 관측 유망/)
-  assert.match(result.answer, /가는 길 · 차량 기준 참고/)
+  assert.match(result.answer, /가는 길.*약 25분/)
+  assert.equal(result.plan.journey.maps.parking, 'https://place.map.kakao.com/1')
   assert.ok(result.answer.includes(result.plan.journey.maps.driving))
   assert.doesNotMatch(result.answer, /확인 내역|먼저 볼 별/)
   t.diagnostic(`동일 예보 → 기존 ${legacy.plan.place.name} / 새 ${result.plan.place.name} ${result.plan.observe_at}`)
@@ -123,6 +130,109 @@ test('the coordinates from current location begin the same search without choosi
   assert.deepEqual(result.origin, { ...origin, name: '현재 위치' })
   assert.equal(result.plan.place.name, near.name)
   assert.equal(result.search.max_travel_minutes, undefined)
+})
+
+test('the parking search continues beyond 80 km and displays a buffered, approximate trip', async t => {
+  const distant = { name: '합성 남해안 주차장', lat: 34.98, lng: 128.61 }
+  const { plan, calls } = await fixture(t, { sites: [distant], records: [proof(distant)], routeMinutes: () => 6059 / 60 })
+  const input = { ...request, search_radius_km: 80,
+    observe_from: '2026-12-08T21:00+09:00', observe_until: '2026-12-08T22:00+09:00' }
+  const result = await plan(input)
+  assert.equal(result.status, 'observe_today')
+  assert.equal(result.plan.place.name, distant.name)
+  assert.ok(result.search.discovery_scope.farthest_candidate_meters > 80_000)
+  assert.ok(calls.radii.includes(160_000))
+  assert.equal(result.plan.journey.driving_seconds, 6059)
+  assert.equal(result.plan.journey.driving_display, '약 1시간 40분')
+  assert.ok(Date.parse(result.plan.window.start_at) - Date.parse(result.plan.journey.arrival_at) >= 10 * 60_000)
+  assert.match(result.answer, /오후 7:05 무렵 출발.*약 1시간 40분/)
+  assert.doesNotMatch(result.answer, /59초|직선 반경/)
+  assert.equal((await plan({ ...input, max_travel_minutes: 100 })).status, 'no_plan')
+  t.diagnostic(result.answer.split('\n\n').slice(0, 3).join(' | '))
+})
+
+test('actual driving time wins along a different origin and Kakao supplies the displayed ID', async t => {
+  const origin = { lat: 37.50, lng: 127.02, label: '합성 수도권 현재 위치' }
+  const direct = { name: '지도상 가까운 곳', lat: 37.44, lng: 127.02 }
+  const quick = { name: '진입로가 빠른 곳', lat: 37.31, lng: 127.02 }
+  const { plan } = await fixture(t, { sites: [direct, quick], records: [proof(direct), proof(quick)],
+    routeMinutes: point => point.lat === quick.lat ? 25 : 50 })
+  const result = await plan({ ...request, origin })
+  assert.equal(result.status, 'observe_today')
+  assert.equal(result.origin.name, origin.label)
+  assert.equal(result.plan.place.name, quick.name)
+  assert.equal(result.plan.journey.parking.kakao_place_id, '2')
+  assert.ok(result.plan.journey.maps.driving.includes(`${quick.lat},${quick.lng}`))
+})
+
+test('missing Kakao listing skips that lot and provider outage is reported separately', async t => {
+  const { plan, calls } = await fixture(t, { overrides: { async confirmKakaoParking(point) {
+    if (point.lat === near.lat) return { status: 'unlisted' }
+    return { status: 'verified', place: { ...point, name: '카카오 공식 주차장명', id: '456', url: 'https://place.map.kakao.com/456' } }
+  } } })
+  const selected = await plan()
+  assert.equal(selected.plan.place.name, '카카오 공식 주차장명')
+  assert.equal(selected.plan.journey.maps.parking, 'https://place.map.kakao.com/456')
+  assert.deepEqual(calls.routes, [key(far)])
+  for (const status of ['unlisted', 'unavailable']) {
+    const { plan, calls } = await fixture(t, { sites: [near], overrides: {
+      async confirmKakaoParking() { return { status } },
+    } })
+    const held = await plan()
+    assert.equal(held.status, 'no_plan')
+    assert.equal(held.search.incomplete, status === 'unavailable')
+    assert.match(held.reason, status === 'unlisted' ? /카카오맵에서 같은 주차장으로 확인되지/ : /카카오맵 주차장 조회를 완료하지/)
+    assert.deepEqual(calls.routes, [])
+  }
+})
+
+test('buffered arrival does not recommend entering before the parking opening time', async t => {
+  let opening = '19:55'
+  const { plan } = await fixture(t, { sites: [near], overrides: {
+    parkingGeometry(point) { return { accessible: true, openingHours: `${opening}-21:00`, checkedDate: '2026-12-01',
+      contains: value => value && key(value) === key(point) } },
+  } })
+  const input = { ...request, observe_from: '2026-12-08T20:00+09:00', observe_until: '2026-12-08T20:30+09:00' }
+  const result = await plan(input)
+  assert.equal(result.plan.journey.departure_at, '2026-12-08T19:30:00+09:00')
+  assert.equal(result.plan.journey.parking_arrival_at, '2026-12-08T19:55:00+09:00')
+  const explicit = await plan({ ...input, depart_at: '2026-12-08T19:31+09:00' })
+  assert.equal(explicit.plan.journey.departure_at, '2026-12-08T19:31:00+09:00')
+  assert.doesNotMatch(explicit.answer, /무렵 출발/)
+  opening = '19:57'
+  const tight = await plan(input)
+  assert.equal(tight.plan.journey.departure_at, '2026-12-08T19:35:00+09:00')
+  assert.match(tight.answer, /오후 7:35까지 출발/)
+  assert.match(tight.answer, /관측 시작 사이의 여유가 짧아요/)
+})
+
+test('explicit departure can still use the remaining part of a requested viewing range that night', async t => {
+  const { plan } = await fixture(t, { sites: [near] })
+  const depart_at = '2026-12-08T20:00+09:00'
+  const args = { ...request, depart_at, observe_from: depart_at, observe_until: '2026-12-08T21:00+09:00' }
+  const trip = await plan(args)
+  assert.equal(trip.plan.journey.departure_at, '2026-12-08T20:00:00+09:00')
+  assert.equal(trip.plan.window.start_at, '2026-12-08T20:25:00+09:00')
+  assert.equal(trip.plan.window.end_at, '2026-12-08T21:00:00+09:00')
+  const closesEarly = await fixture(t, { sites: [near], overrides: {
+    parkingGeometry(point) { return { accessible: true, openingHours: '18:00-20:45', checkedDate: '2026-12-01',
+      contains: value => value && key(value) === key(point) } },
+  } })
+  const shortened = await closesEarly.plan(args)
+  assert.equal(shortened.plan.window.start_at, '2026-12-08T20:25:00+09:00')
+  assert.equal(shortened.plan.journey.parking_exit_at, '2026-12-08T20:44:00+09:00')
+  const exact = await plan({ ...request, depart_at, observe_at: '2026-12-08T20:10+09:00' })
+  assert.equal(exact.status, 'no_plan')
+  const windyTonight = await fixture(t, { sites: [near], cloud: at => at < '2026-12-09T06:00' ? 92 : 8 })
+  assert.equal((await windyTonight.plan({ ...request, depart_at })).status, 'no_plan')
+})
+
+test('a trip one second beyond the driving limit is withheld before display rounding', async t => {
+  const { plan } = await fixture(t, { sites: [near], routeMinutes: () => 1801 / 60 })
+  const held = await plan({ ...request, max_travel_minutes: 30 })
+  assert.equal(held.status, 'no_plan')
+  assert.match(held.reason, /30분을 초과/)
+  assert.equal((await plan()).plan.journey.driving_display, '약 30분')
 })
 
 test('a parking plan uses direction-specific visibility evidence for its sky highlights', async t => {
@@ -148,13 +258,15 @@ test('today outranks a closer later trip unless the request compares all dates',
   assert.equal(today.plan.place.name, far.name)
   calls.radii.length = 0
   calls.routes.length = 0
+  calls.parking.length = 0
   const result = await plan({ ...request, timing_preference: 'best_available' })
   assert.equal(result.status, 'observe_later')
   assert.equal(result.plan.place.name, near.name)
   assert.equal(result.plan.observing_night, '2026-12-12')
   assert.equal(result.search.forecast_days, 7)
-  assert.deepEqual(calls.radii, [20_000, 40_000, 80_000])
+  assert.deepEqual(calls.radii.slice(0, 4), [20_000, 40_000, 80_000, 160_000])
   assert.equal(calls.routes.length, new Set(calls.routes).size)
+  assert.equal(calls.parking.length, new Set(calls.parking).size)
   assert.match(result.answer, /차량 이동이 가장 짧아요/)
   assert.equal(result.tonight_reason, undefined)
 
@@ -186,6 +298,7 @@ test('today keeps priority and only a verified, materially shorter trip becomes 
   assert.match(result.answer, /기다리면.*합성 가까운 관측지.*20분/)
   assert.deepEqual(calls.days, [4, 4])
   assert.equal(calls.routes.length, 2)
+  assert.equal(calls.parking.length, 2)
 
   const tonight = await plan({ ...request, observe_until: '2026-12-09T06:00+09:00' })
   assert.equal(tonight.plan.wait_alternative, undefined)
@@ -195,12 +308,21 @@ test('today keeps priority and only a verified, materially shorter trip becomes 
   assert.equal((await unverified.plan()).plan.wait_alternative, undefined)
 })
 
+test('a substantially clearer next night can be a verified alternative at the same lot', async t => {
+  const { plan } = await fixture(t, { sites: [near], cloud: at => at < '2026-12-09T06:00' ? 35 : 8 })
+  const result = await plan()
+  assert.equal(result.status, 'observe_today')
+  assert.equal(result.plan.wait_alternative.place.name, near.name)
+  assert.equal(result.plan.wait_alternative.saved_driving_seconds, 0)
+  assert.match(result.answer, /구름량이 약 27%p 낮게 예보/)
+})
+
 test('a short viewing window calls out lost time when a late arrival matters', async t => {
   const { plan } = await fixture(t, { sites: [near] })
   const input = { ...request, observe_from: '2026-12-08T20:00+09:00', observe_until: '2026-12-08T20:25+09:00' }
   const result = await plan(input)
-  assert.equal(result.plan.journey.departure_at, '2026-12-08T19:35:00+09:00')
-  assert.match(result.answer, /관측 구간이 짧아 출발이 늦어지면/)
+  assert.equal(result.plan.journey.departure_at, '2026-12-08T19:25:00+09:00')
+  assert.match(result.answer, /오후 7:25 무렵 출발/)
   const early = await plan({ ...input, depart_at: '2026-12-08T19:15+09:00' })
   assert.equal(early.plan.short_window_note, undefined)
   const longer = await plan({ ...input, observe_until: '2026-12-08T21:00+09:00' })
@@ -309,7 +431,8 @@ test('an explicit driving cap does not shrink discovery or include parking-to-si
   assert.equal(result.plan.place.name, outer.name)
   assert.equal(result.plan.journey.driving_seconds, 29 * 60)
   assert.equal(result.plan.journey.walking_seconds, undefined)
-  assert.equal(result.search.radius_meters, 80_000)
+  assert.ok(result.search.radius_meters > 80_000)
+  assert.equal(result.search.discovery_scope.farthest_candidate_meters, Math.round(haversineMeters(origin, outer)))
 })
 
 test('day ten is a recheck only when a reachable dark site was blocked by weekly weather', async t => {
@@ -537,7 +660,7 @@ test('the same midnight trip preserves the exit and distinguishes the shorter li
   const args = { ...request, travel_mode: 'car',
     observe_from: '2026-12-11T23:00+09:00', observe_until: '2026-12-12T00:00+09:00' }
   const sixty = await plan({ ...args, max_travel_minutes: 60 })
-  assert.equal(sixty.plan.journey.departure_at, '2026-12-11T22:16:00+09:00')
+  assert.equal(sixty.plan.journey.departure_at, '2026-12-11T22:05:00+09:00')
   assert.equal(sixty.plan.journey.driving_seconds, 2610)
   assert.equal(sixty.plan.journey.parking_exit_at, '2026-12-12T00:00:00+09:00')
   assert.equal(sixty.plan.exit_timing_note, undefined)

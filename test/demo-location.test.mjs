@@ -153,10 +153,19 @@ test('the public parking record and forecast hold reach the demo with the date a
   const clock = () => Date.parse('2026-12-09T18:00:00+09:00')
   const backing = createProviders({ clock, env: {} })
   const origin = { lat: 35.435, lng: 127.95, label: '시연용 출발 좌표' }
+  const mockKakaoUrl = 'https://place.map.kakao.com/12345'
   const calls = []
   let cloud = 8
   const mcp = createServer({ clock, providers: { ...backing,
+    async parkingCandidates(start, radius, inner, signal) {
+      const discovery = await backing.parkingCandidates(start, radius, inner, signal)
+      return { ...discovery, candidates: discovery.candidates.filter(({ parking }) =>
+        parking.url === 'https://www.openstreetmap.org/way/1216965800') }
+    },
     async parkingRegionForecasts() { return [] },
+    async confirmKakaoParking(parking) {
+      return { status: 'verified', place: { ...parking, id: '12345', url: mockKakaoUrl } }
+    },
     async forecasts(points, _, { forecastDays }) {
       calls.push(forecastDays)
       const time = Array.from({ length: forecastDays * 24 }, (_, i) =>
@@ -168,7 +177,7 @@ test('the public parking record and forecast hold reach the demo with the date a
         wind_speed_10m: time.map(() => 24) } } }))
     },
     async route(_, parking) {
-      assert.equal(parking.url, 'https://www.openstreetmap.org/way/1216965800')
+      assert.equal(parking.url, mockKakaoUrl)
       return { status: 'route_found', duration_seconds: 16 * 60, road_endpoint: parking }
     },
   } })
@@ -191,6 +200,8 @@ test('the public parking record and forecast hold reach the demo with the date a
   assert.ok(structured.plan.sky_highlights.length <= 2)
   assert.match(response.content[0].text, /관측 종료·출차.+12월 9일 오후 8:00.+야간 주차 이용 근거/)
   assert.ok(response.content[0].text.includes(structured.plan.journey.night_access_sources.parking))
+  assert.ok(response.content[0].text.includes(mockKakaoUrl))
+  assert.match(response.content[0].text, /무렵 출발.*약 16분/)
   assert.match(response.content[0].text, /관측 종료·출차[\s\S]+옷차림.*도착 기온 약 4°C[\s\S]+볼거리/)
   assert.ok(response.content[0].text.includes(structured.plan.sky_highlights[0].name))
   assert.deepEqual(calls, [4])
@@ -213,18 +224,21 @@ test('the public parking record and forecast hold reach the demo with the date a
     } })
   await get('#observation-form').fire('submit')
   const text = get('#result').textContent
-  const parkingLink = get('#result').children.flatMap(function nodes(el) {
+  const links = get('#result').children.flatMap(function nodes(el) {
     return [el, ...(el.children ?? []).flatMap(nodes)]
-  }).find(el => el.href === structured.plan.journey.maps.driving)
+  })
   t.diagnostic(`시연 화면 → ${get('#result').children[0].textContent}`)
   assert.match(text, /12월 9일/)
   assert.match(text, /황매산 정상주차장/)
   assert.match(text, /맨눈 관측 유망/)
   assert.match(text, /관측 종료·출차 예상/)
+  assert.match(text, /무렵.*약 16분/)
+  assert.doesNotMatch(text, /직선 반경/)
   assert.match(text, /관측 종료·출차 예상.*옷차림.*최저 체감 약 -1°C.*볼거리/s)
   assert.ok(text.includes(structured.plan.sky_highlights[0].name))
   assert.doesNotMatch(text, /도보|보행/)
-  assert.equal(parkingLink?.href, structured.plan.journey.maps.driving)
+  assert.ok(links.some(el => el.href === structured.plan.journey.maps.driving))
+  assert.ok(links.some(el => el.href === mockKakaoUrl))
   t.diagnostic(`공개 지도·안내와 고정 예보·차량 경로 → ${structured.plan.place.name}, ${structured.plan.window.start_at}~${structured.plan.window.end_at}`)
 
   cloud = 92

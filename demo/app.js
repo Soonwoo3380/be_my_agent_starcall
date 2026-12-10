@@ -24,6 +24,8 @@ const gapNames = {
   route_mode_unavailable: '요청한 이동 수단의 경로 확인 불가', search_deadline: '조회 시간 한도',
   walk_coverage_missing: '일부 지역의 보행망 범위·자료 부족',
   naked_eye_evidence_missing: '일부 후보의 하늘 밝기·현장 시야 근거 부족',
+  kakao_parking_unavailable: '일부 후보의 카카오맵 주차장 등록 조회 불가',
+  kakao_parking_limit: '카카오맵 주차장 등록 조회 한도',
   parking_geometry_missing: '일부 주차장 위치·경계 미확인',
   parking_route_unverified: '일부 차량 경로의 주차장 도착 미확인',
 }
@@ -53,6 +55,14 @@ function duration(value) {
   const minutes = Math.floor(seconds / 60)
   const remainder = seconds % 60
   return remainder ? `${minutes}분 ${remainder}초` : `${minutes}분`
+}
+
+function approximateDrivingDuration(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '자료 없음'
+  const step = seconds >= 600 ? 5 : 1
+  const minutes = Math.max(1, Math.round(seconds / 60 / step) * step)
+  const hours = Math.floor(minutes / 60)
+  return `약 ${[hours && `${hours}시간`, minutes % 60 && `${minutes % 60}분`].filter(Boolean).join(' ')}`
 }
 
 function mapLink(label, href) {
@@ -157,11 +167,16 @@ function renderDarkSky(sky) {
 }
 
 function renderJourney(journey, place) {
-  const card = infoCard(journey.reference_only ? '가는 길 · 차량 기준 참고' : '가는 길')
+  const card = infoCard(journey.reference_only && !journey.parking_only ? '가는 길 · 차량 기준 참고' : '가는 길')
   const steps = element('ol', 'steps')
+  const departure = dateTime(journey.departure_at)
+  const departureLabel = journey.parking_only && departure && (journey.departure_is_latest_safe_minute
+    ? `${departure}까지` : journey.departure_user_specified === false ? `${departure} 무렵` : departure)
+  const driving = journey.parking_only ? journey.driving_display ?? approximateDrivingDuration(journey.driving_seconds)
+    : duration(journey.driving_seconds)
   const route = [
-    ['출발', dateTime(journey.departure_at), null, null],
-    ['차량 이동', duration(journey.driving_seconds), '차량 길찾기', journey.maps?.driving],
+    ['출발', departureLabel || departure, null, null],
+    ['차량 이동', driving, '차량 길찾기', journey.maps?.driving],
     ['주차', journey.parking?.name, '주차 위치', journey.maps?.parking],
   ]
   if (journey.parking_only && journey.viewing_area) route.push(['별 볼 자리', journey.viewing_area, null, null])
@@ -213,15 +228,19 @@ function renderSearch(search, expanded = false, selectedCoverage) {
   const lines = element('dl', 'search-rows')
   const start = dateTime(search.start_at)
   const end = dateTime(search.end_at)
+  const scope = search.discovery_scope
   const rows = [
     ['탐색 시간 범위', start && end ? `${start} ~ ${end}` : '확인할 수 있는 예보 구간 없음'],
     ['차량 주행 한도', Number.isFinite(search.max_travel_minutes) ? `${search.max_travel_minutes}분` : null],
-    ['지도 탐색 직선 반경', Number.isFinite(search.radius_meters) ? `${number.format(search.radius_meters / 1000)}km` : null],
+    ['지도 탐색 직선 반경', !search.parking_only && Number.isFinite(search.radius_meters) ? `${number.format(search.radius_meters / 1000)}km` : null],
+    ['탐색 단계', Number.isFinite(scope?.stages_checked) ? `${scope.stages_checked}단계` : null],
+    ['검토 후보 중 가장 먼 지도 거리', scope?.farthest_candidate_meters > 0 ? `약 ${number.format(scope.farthest_candidate_meters / 1000)}km` : null],
     ['예보 검토 지점', Number.isFinite(search.examined_places) ? `${search.examined_places}곳` : null],
     ['기상 조건에 맞는 후보', Number.isFinite(search.weather_qualified_places) ? `${search.weather_qualified_places}곳` : null],
     ['하늘과 시야의 근거', search.sky_evidence ? `${(search.sky_evidence.documented_dark_open_sky ?? 0) +
       (search.sky_evidence.promising_parking_sky ?? 0)}곳` : null],
-    ['차량 경로 조회 시도', Number.isFinite(search.radius_meters) && Number.isFinite(search.driving_routes_checked) ? `${search.driving_routes_checked}건` : null],
+    ['차량 경로 조회 시도', (search.parking_only || Number.isFinite(search.radius_meters)) && Number.isFinite(search.driving_routes_checked)
+      ? `${search.driving_routes_checked}건` : null],
     [search.parking_only ? '야간 주차·관측 조건 통과' : '왕복 접근 조건 통과',
       Number.isFinite(search.round_trip_qualified_places) ? `${search.round_trip_qualified_places}곳` : null],
     ['확보한 예보의 마지막 시각', search.forecast_checked_to ? dateTime(search.forecast_checked_to) : null],
@@ -265,14 +284,13 @@ function showObservation({ observation, answer }) {
     const notice = showMessage(heading, reason || answer || '관측 계획을 확인하지 못했어요.', status === 'no_plan' ? 'hold' : '')
     if (search?.parking_only) {
       const through = search.forecast_checked_to
-      const area = Number.isFinite(search.radius_meters) ? `직선 반경 ${search.radius_meters / 1000}km · ` : ''
       const count = Number.isFinite(search.examined_places) ? `예보 검토 ${search.examined_places}곳. ` : ''
       const coverage = through ? `확보한 예보 중 가장 늦은 시각은 ${dateTime(through)}이에요.`
         : '관측에 쓸 예보 범위를 확인하지 못했어요.'
       const incomplete = search.incomplete ? ' 일부 후보의 탐색은 미완료예요.' : ''
       const followup = search.followup_forecast_checked_to
         ? ` 이후 참고 예보는 ${dateTime(search.followup_forecast_checked_to)}까지 확인했어요.` : ''
-      notice.append(element('p', 'fine-print', `${area}${count}${coverage}${followup}${incomplete}`))
+      notice.append(element('p', 'fine-print', `${count}${coverage}${followup}${incomplete}`))
     }
     if (search) result.append(renderSearch(search, !search.parking_only))
     return
@@ -322,7 +340,9 @@ function showObservation({ observation, answer }) {
       const alternative = infoCard('다른 밤까지 기다리면')
       const traffic = later.traffic_basis === 'current_at_lookup' || plan.journey.traffic_basis === 'current_at_lookup'
         ? ' (조회 시점 교통 기준)' : ''
-      alternative.append(element('p', '', `${windowLabel(later.window.start_at, later.window.end_at)} · ${later.place.name} · 편도 약 ${duration(later.saved_driving_seconds)} 절약${traffic}`))
+      const comparison = later.reason || (later.saved_driving_seconds > 0 &&
+        `편도 ${later.saved_driving_display ?? approximateDrivingDuration(later.saved_driving_seconds)} 절약${traffic}`)
+      alternative.append(element('p', '', [windowLabel(later.window.start_at, later.window.end_at), later.place.name, comparison].filter(Boolean).join(' · ')))
       result.append(alternative)
     }
   }

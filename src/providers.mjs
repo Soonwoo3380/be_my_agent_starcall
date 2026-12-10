@@ -60,6 +60,8 @@ async function forecast(points, provider, fields, signal, forecastDays, optional
 }
 
 const norm = value => value.normalize('NFKC').toLowerCase().replace(/[\s()·.,-]/g, '')
+const genericParkingNames = new Set(['주차장', '지도등록주차장', '공영주차장', '공용주차장', '무료주차장', '유료주차장'])
+const sameNameParkingToleranceMeters = 20
 const regionalRailSuffix = /^(?:경부선|호남선|경전선|전라선|장항선|중앙선|태백선|영동선|동해선|경춘선|충북선|경북선|경의선|서해선)$/
 const regions = new Map(Object.entries({
   서울: '서울특별시', 부산: '부산광역시', 대구: '대구광역시', 인천: '인천광역시',
@@ -205,10 +207,34 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
         source: snapshotSource(lodging), places: rows.stays.slice(0, 5) } : { status: 'not_requested' } }
   }
 
+  async function confirmKakaoParking(point, signal, geometry = mappedParkingAt(point, clock())) {
+    signal.throwIfAborted()
+    if (!geometry?.accessible) return { status: 'unavailable', reason: 'parking-geometry-unavailable' }
+
+    let lookup
+    try {
+      lookup = await kakao.parkingPlaces(point, signal)
+    } catch (error) {
+      signal.throwIfAborted()
+      return { status: 'unavailable', reason: error.reason ?? 'kakao-parking-unavailable' }
+    }
+    const name = norm(point.name)
+    const exactName = place => name.length > 0 && !genericParkingNames.has(name) && norm(place.name) === name
+    const inside = lookup.places.filter(geometry.contains)
+    const namedInside = inside.filter(exactName)
+    // Some map pins are near an entrance just outside the OSM boundary.
+    const nearby = inside.length ? inside : lookup.places.filter(place =>
+      exactName(place) && haversineMeters(point, place) <= sameNameParkingToleranceMeters)
+    const matches = new Map((namedInside.length ? namedInside : nearby).map(place => [place.id, place]))
+    if (matches.size === 1) return { status: 'verified', place: matches.values().next().value }
+    if (matches.size > 1) return { status: 'unavailable', reason: 'kakao-parking-ambiguous' }
+    return lookup.complete ? { status: 'unlisted' } : { status: 'unavailable', reason: 'kakao-parking-lookup-incomplete' }
+  }
+
   return {
     resolve, conditions, forecasts, regionalData, route, space, amenities, localLighting,
     observationWalk, nearbyWalkObservation, observationWalkCoverage,
-    parkingGeometry: mappedParkingAt,
+    parkingGeometry: mappedParkingAt, confirmKakaoParking,
     async parkingRegionForecasts(points, forecastDays, signal) {
       try {
         const rows = await forecast(points, providers.weather, weatherFields, signal, forecastDays)

@@ -121,6 +121,22 @@ function renderSky(targets) {
   return card
 }
 
+function renderHighlights(highlights, observeAt) {
+  const card = infoCard('볼거리')
+  card.append(element('p', 'fine-print', `${dateTime(observeAt)} 기준`))
+  const list = element('ul', 'extra-targets')
+  for (const item of highlights) {
+    const target = element('li')
+    const position = targetPosition(item) + (item.reference_name ? ` (${item.reference_name} 기준)` : '')
+    target.append(element('strong', '', item.name), element('span', '', `${position}. ${item.hint}`))
+    const source = mapLink('천문 자료', item.source)
+    if (source) target.append(source)
+    list.append(target)
+  }
+  card.append(list)
+  return card
+}
+
 function renderDarkSky(sky) {
   const { measurement, site } = sky
   const card = infoCard(measurement ? '별이 많이 보일 만한 이유' : '맨눈 관측 유망')
@@ -295,6 +311,12 @@ function showObservation({ observation, answer }) {
     if (plan.short_window_note) route.append(element('p', 'reason', plan.short_window_note))
     if (plan.exit_timing_note) route.append(element('p', 'reason', plan.exit_timing_note))
     result.append(route)
+    if (plan.attire?.summary) {
+      const attire = infoCard('옷차림')
+      attire.append(element('p', '', plan.attire.summary))
+      result.append(attire)
+    }
+    if (plan.sky_highlights?.length) result.append(renderHighlights(plan.sky_highlights, plan.observe_at))
     const later = plan.wait_alternative
     if (later) {
       const alternative = infoCard('다른 밤까지 기다리면')
@@ -312,7 +334,7 @@ function showObservation({ observation, answer }) {
     } else result.append(cards)
   }
   if (plan.journey && !parkingOnly) result.append(renderJourney(plan.journey, plan.place))
-  if (plan.sky_quality && plan.sky_targets?.primary?.name) {
+  if (plan.sky_quality && plan.sky_targets?.primary?.name && !plan.sky_highlights?.length) {
     const details = element('details', 'search panel')
     details.append(element('summary', '', '찾아볼 별과 행성'), renderSky(plan.sky_targets))
     result.append(details)

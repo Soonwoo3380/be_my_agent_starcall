@@ -15,6 +15,7 @@ AGENTS.md
 !/test/plan-stargazing.test.mjs
 !/test/observation-access.test.mjs
 !/test/observation-horizon.test.mjs
+!/test/observation-preparation.test.mjs
 !/test/observation-walk-coverage.test.mjs
 !/test/naked-eye-planning.test.mjs
 !/test/demo-location.test.mjs

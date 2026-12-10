@@ -22,6 +22,17 @@ const planets = [['금성', Astronomy.Body.Venus], ['화성', Astronomy.Body.Mar
   ['목성', Astronomy.Body.Jupiter], ['토성', Astronomy.Body.Saturn]]
 const directions = ['북쪽', '북동쪽', '동쪽', '남동쪽', '남쪽', '남서쪽', '서쪽', '북서쪽']
 const radians = degrees => degrees * Math.PI / 180
+const astronomySource = 'https://github.com/cosinekitty/astronomy/blob/master/source/js/README.md'
+const asterismSource = 'https://science.nasa.gov/solar-system/skywatching/what-are-asterisms/'
+const patterns = [
+  { name: '오리온자리', kind: 'constellation', stars: ['리겔', '베텔게우스'],
+    hint: '밝은 리겔과 붉은빛 베텔게우스를 찾아 별자리의 서로 반대쪽을 짚어 보세요.',
+    source: 'https://nightsky.jpl.nasa.gov/media/documents/resources/2024January.pdf#page=1' },
+  { name: '겨울철 대삼각형', kind: 'asterism', stars: ['시리우스', '베텔게우스', '프로키온'],
+    hint: '시리우스에서 시작해 베텔게우스와 프로키온을 찾아 큰 삼각형을 그려 보세요.', source: asterismSource },
+  { name: '여름철 대삼각형', kind: 'asterism', stars: ['베가', '알타이르', '데네브'],
+    hint: '베가에서 시작해 알타이르와 데네브를 이어 큰 삼각형을 찾아보세요.', source: asterismSource },
+]
 
 function separation(a, b) {
   const x = radians(a.altitude), y = radians(b.altitude)
@@ -42,7 +53,7 @@ function skylineSectors(skyline, instant) {
   })
 }
 
-export function skyTargets(point, instant, skyline) {
+function visibleTargets(point, instant, skyline) {
   const date = new Date(instant)
   const sectors = skylineSectors(skyline, date.getTime())
   const observer = new Astronomy.Observer(point.lat, point.lng, 0)
@@ -63,16 +74,64 @@ export function skyTargets(point, instant, skyline) {
       altitude_deg: Math.round(altitude), magnitude: Math.round(magnitude * 100) / 100,
       ...(matching.length ? { sightline: 'above_documented_obstruction', sightline_source: skyline.source_url,
         sightline_checked_date_kst: skyline.checked_date_kst } : {}) }
-    return { rank, target }
+    return { rank, target, horizontal }
   }
   const visibleStars = stars.map(([name, ra, dec, magnitude]) => {
     const eqj = Astronomy.VectorFromSphere(new Astronomy.Spherical(dec, ra * 15, 1), date)
     const eq = Astronomy.EquatorFromVector(Astronomy.RotateVector(rotation, eqj))
     return add(name, magnitude, 'star', horizon(eq))
   }).filter(Boolean).sort((a, b) => Number(Boolean(b.target.sightline)) - Number(Boolean(a.target.sightline)) || a.rank - b.rank)
-  if (!visibleStars.length) return null
-  const extras = planets.map(([name, body]) => add(name, Astronomy.Illumination(body, date).mag, 'planet',
+  const visiblePlanets = planets.map(([name, body]) => add(name, Astronomy.Illumination(body, date).mag, 'planet',
     horizon(Astronomy.Equator(body, date, observer, true, true)))).filter(Boolean)
+  return { visibleStars, visiblePlanets }
+}
+
+function summarizeTargets(visibleStars, visiblePlanets) {
+  if (!visibleStars.length) return null
   return { primary: visibleStars[0].target,
-    additional: [...visibleStars.slice(1), ...extras].sort((a, b) => a.rank - b.rank).slice(0, 2).map(row => row.target) }
+    additional: [...visibleStars.slice(1), ...visiblePlanets].sort((a, b) => a.rank - b.rank).slice(0, 2).map(row => row.target) }
+}
+
+export function skyTargets(point, instant, skyline) {
+  const { visibleStars, visiblePlanets } = visibleTargets(point, instant, skyline)
+  return summarizeTargets(visibleStars, visiblePlanets)
+}
+
+function nearbyPlanets(visiblePlanets) {
+  let nearest = null
+  for (const [i, first] of visiblePlanets.entries()) {
+    for (const second of visiblePlanets.slice(i + 1)) {
+      const angle = separation(first.horizontal, second.horizontal)
+      // Only describe a visually close pair at this observation instant.
+      if (angle <= 3 && (!nearest || angle < nearest.angle)) nearest = { first, second, angle }
+    }
+  }
+  if (!nearest) return undefined
+  const { first, second, angle } = nearest
+  const [bright, dim] = [first.target, second.target].sort((a, b) => a.magnitude - b.magnitude)
+  const degrees = Math.round(angle * 10) / 10
+  return {
+    kind: 'planet_pair', name: `${bright.name}과 ${dim.name}의 가까운 배치`, reference_name: bright.name,
+    direction: bright.direction, altitude_deg: bright.altitude_deg, separation_deg: degrees, source: astronomySource,
+    hint: `밝은 ${bright.name}을 기준으로 약 ${degrees}° 가까이에 있는 ${dim.name}을 찾아보세요.`,
+  }
+}
+
+export function observationSky(point, instant, skyline) {
+  const { visibleStars, visiblePlanets } = visibleTargets(point, instant, skyline)
+  const byName = new Map(visibleStars.map(({ target }) => [target.name, target]))
+  const pattern = patterns.find(candidate => candidate.stars.every(name => byName.has(name)))
+  const event = nearbyPlanets(visiblePlanets)
+  const brightest = visibleStars[0]?.target ?? visiblePlanets[0]?.target
+  let main
+  if (pattern) {
+    const { name, kind, stars: [reference], hint, source } = pattern
+    const { direction, altitude_deg } = byName.get(reference)
+    main = { name, kind, reference_name: reference, direction, altitude_deg, hint, source }
+  } else if (!event && brightest) {
+    main = { name: brightest.name, kind: brightest.kind, direction: brightest.direction, altitude_deg: brightest.altitude_deg,
+      source: astronomySource, hint: '이 방향에서 지평선보다 높은 밝은 점을 찾아보세요.' }
+  }
+  const highlights = [event, main].filter(Boolean)
+  return { sky_targets: summarizeTargets(visibleStars, visiblePlanets), ...(highlights.length && { sky_highlights: highlights }) }
 }

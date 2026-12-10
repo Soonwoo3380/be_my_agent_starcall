@@ -5,6 +5,9 @@ export const weatherFields = {
   cloud_cover: '%', weather_code: 'wmo code', precipitation_probability: '%',
   precipitation: 'mm', visibility: 'm',
 }
+export const attireWeatherFields = {
+  temperature_2m: '°C', apparent_temperature: '°C', wind_speed_10m: 'km/h',
+}
 
 const hourMs = 3_600_000
 const dayMs = 24 * hourMs
@@ -74,7 +77,18 @@ export function restoreBaseWeather(refreshed, earlier) {
       return null
     })
   }
-  if (!restored) return refreshed
+  let restoredAttire = false
+  for (const field of Object.keys(attireWeatherFields)) {
+    if (!base[field] && !extended?.[field]) continue
+    value[field] = time.map(at => {
+      const latest = extended?.[field]?.[extendedIndex.get(at)]
+      if (Number.isFinite(latest)) return latest
+      const cached = base[field]?.[baseIndex.get(at)]
+      if (Number.isFinite(cached)) { restoredAttire = true; return cached }
+      return null
+    })
+  }
+  if (!restored && !restoredAttire) return refreshed
   return { ...refreshed, weather: { ...(refreshed?.weather ?? earlier.weather), status: 'available', value,
-    reused_base_weather: true, base_retrieved_at: earlier.weather.retrievedAt ?? null } }
+    ...(restored && { reused_base_weather: true, base_retrieved_at: earlier.weather.retrievedAt ?? null }) } }
 }

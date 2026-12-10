@@ -51,21 +51,38 @@ const at = (values: (number | null)[] | string[] | undefined, index: number): nu
   const v = values?.[index]
   return typeof v === 'number' && Number.isFinite(v) ? v : null
 }
-// Instantaneous fields interpolate between delivered hourly samples. The rain
-// fields describe the preceding hour, so an in-hour arrival uses the next row.
-export function arrivalForecast(time: number, weather: NightWeather | null, air: NightAir | null) {
+function hourlyBounds(time: number) {
   const lower = Math.floor(time / hourMs) * hourMs
   const fraction = (time - lower) / hourMs
-  const from = targetAt(lower).apiTime
-  const to = targetAt(fraction ? lower + hourMs : lower).apiTime
-  const target = targetAt(time)
-  function field(data: NightWeather | NightAir | null, key: string, interval = false) {
+  return { from: targetAt(lower).apiTime, to: targetAt(fraction ? lower + hourMs : lower).apiTime, fraction }
+}
+
+function hourlyFields(data: NightWeather | NightAir | null, { from, to, fraction }: ReturnType<typeof hourlyBounds>) {
+  const first = data?.time.indexOf(from) ?? -1
+  const last = data?.time.indexOf(to) ?? -1
+  return (key: string, interval = false) => {
     const values = (data as NightWeather | null)?.[key]
-    const a = at(values, data?.time.indexOf(from) ?? -1)
-    const b = at(values, data?.time.indexOf(to) ?? -1)
+    const a = at(values, first)
+    const b = at(values, last)
     if (interval) return b
     return a === null || b === null ? null : a + (b - a) * fraction
   }
+}
+
+export function attireForecastAt(time: number, weather: NightWeather | null) {
+  const field = hourlyFields(weather, hourlyBounds(time))
+  return { temperature: field('temperature_2m'), apparentTemperature: field('apparent_temperature'),
+    windSpeed: field('wind_speed_10m') }
+}
+
+// Instantaneous fields interpolate between delivered hourly samples. The rain
+// fields describe the preceding hour, so an in-hour arrival uses the next row.
+export function arrivalForecast(time: number, weather: NightWeather | null, air: NightAir | null) {
+  const bounds = hourlyBounds(time)
+  const { from, to } = bounds
+  const target = targetAt(time)
+  const field = hourlyFields(weather, bounds)
+  const particle = hourlyFields(air, bounds)
   const timeLabel = target.displayTime
   const fromCode = at(weather?.weather_code, weather?.time.indexOf(from) ?? -1)
   const toCode = at(weather?.weather_code, weather?.time.indexOf(to) ?? -1)
@@ -76,11 +93,11 @@ export function arrivalForecast(time: number, weather: NightWeather | null, air:
   return {
     from, to, target,
     weather: { status: 'ready', time: timeLabel, weather: {
-      cloudCover: field(weather, 'cloud_cover'), visibility: field(weather, 'visibility'),
-      precipitationProbability: field(weather, 'precipitation_probability', true),
-      precipitation: field(weather, 'precipitation', true), weatherCode,
+      cloudCover: field('cloud_cover'), visibility: field('visibility'),
+      precipitationProbability: field('precipitation_probability', true),
+      precipitation: field('precipitation', true), weatherCode,
     } },
-    air: { status: 'ready', time: timeLabel, pm25: field(air, 'pm2_5'), pm10: field(air, 'pm10') },
+    air: { status: 'ready', time: timeLabel, pm25: particle('pm2_5'), pm10: particle('pm10') },
   }
 }
 export function observationSnapshotAt(

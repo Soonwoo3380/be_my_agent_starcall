@@ -125,6 +125,20 @@ test('the coordinates from current location begin the same search without choosi
   assert.equal(result.search.max_travel_minutes, undefined)
 })
 
+test('a parking plan uses direction-specific visibility evidence for its sky highlights', async t => {
+  const record = proof(near)
+  const input = { ...request, observe_from: '2026-12-11T02:00+09:00', observe_until: '2026-12-11T03:00+09:00' }
+  const withoutSkyline = await fixture(t, { sites: [near], records: [record] })
+  const baseline = await withoutSkyline.plan(input)
+  assert.equal(baseline.plan.sky_highlights[0].name, '오리온자리')
+  record.skyline = { source_url: 'https://example.org/skyline', checked_date_kst: '2026-12-08',
+    sectors: [{ from_deg: 180, to_deg: 270, obstruction_deg: 80 }] }
+  const withSkyline = await fixture(t, { sites: [near], records: [record] })
+  const result = await withSkyline.plan(input)
+  assert.equal(result.plan.place.name, baseline.plan.place.name)
+  assert.ok(result.plan.sky_highlights.every(highlight => highlight.name !== '오리온자리'))
+})
+
 test('today outranks a closer later trip unless the request compares all dates', async t => {
   const { plan, calls } = await fixture(t, {
     cloud: (at, point) => point.lat === near.lat && at < '2026-12-12T06:00' ? 92 : 8,

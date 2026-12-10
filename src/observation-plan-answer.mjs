@@ -101,6 +101,8 @@ function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search
     access?.parking && `[야간 주차 이용 근거](${access.parking})`,
     access?.exit && access.exit !== access.parking && `[출차 시간 근거](${access.exit})`,
   ].filter(Boolean).join(' · ')
+  const highlights = plan.sky_highlights?.map(item =>
+    `- **${text(item.name)}** ${item.direction} 하늘, 고도 약 ${item.altitude_deg}°${item.reference_name ? ` (${text(item.reference_name)} 기준)` : ''}. ${item.hint}`)
   return [
     `**${text(place.name)} · ${whenWindow(window)}**`,
     tonightReason,
@@ -111,6 +113,8 @@ function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search
     originLine,
     journey.viewing_area && `**별 볼 자리** ${text(journey.viewing_area)}`,
     plan.short_window_note,
+    plan.attire?.summary && `**옷차림** ${plan.attire.summary}`,
+    highlights?.length && `**볼거리 · ${when(plan.observe_at)} 기준**\n${highlights.join('\n')}`,
     later && `**기다리면** ${whenWindow(later.window)}에 ${text(later.place.name)}에서 볼 만해요. 편도 차량 이동이 약 ${duration(later.saved_driving_seconds)} 줄어요${later.traffic_basis === 'current_at_lookup' || traffic ? ' (조회 시점 교통 기준)' : ''}.`,
     plan.forecast_recheck_recommended && '출발 전에 구름과 강수 예보를 다시 확인해 주세요.',
     `확인한 후보 중${status === 'observe_today' ? ' 오늘' : ''} 차량 이동이 가장 짧아요.${search.incomplete ? ' 일부 후보는 확인을 마치지 못했어요.' : ''}`,

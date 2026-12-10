@@ -142,7 +142,7 @@ test('the demo shows an extended forecast as a night to recheck and omits direct
   assert.match(rendered, /예보를 다시 확인할 밤.*12월 17일.*합성 야외 관측지/s)
   assert.match(rendered, /확보한 예보의 마지막 시각/)
   assert.match(rendered, /선택한 장소에서 확보한 예보.*12월 17일.*12월 17일/s)
-  assert.doesNotMatch(rendered, /차량 이동 없음|길찾기|출발 시각/)
+  assert.doesNotMatch(rendered, /차량 이동 없음|길찾기|출발 시각|옷차림|볼거리/)
 })
 
 test('the public parking record and forecast hold reach the demo with the date and no walking instructions', async t => {
@@ -163,7 +163,9 @@ test('the public parking record and forecast hold reach the demo with the date a
         new Date(Date.UTC(2026, 11, 9, i)).toISOString().slice(0, 16))
       return points.map(() => ({ weather: { status: 'available', value: { time, cloud_cover: time.map(() => cloud),
         weather_code: time.map(() => 0), precipitation: time.map(() => 0),
-        precipitation_probability: time.map(() => 5), visibility: time.map(() => 25_000) } } }))
+        precipitation_probability: time.map(() => 5), visibility: time.map(() => 25_000),
+        temperature_2m: time.map(() => 4), apparent_temperature: time.map(at => at.endsWith('20:00') ? -1 : 1),
+        wind_speed_10m: time.map(() => 24) } } }))
     },
     async route(_, parking) {
       assert.equal(parking.url, 'https://www.openstreetmap.org/way/1216965800')
@@ -184,8 +186,13 @@ test('the public parking record and forecast hold reach the demo with the date a
   assert.equal(structured.plan.place.name, '황매산 정상주차장')
   assert.equal(structured.plan.sky_quality.status, 'promising_parking_sky')
   assert.equal(structured.plan.observing_night, '2026-12-09')
+  assert.equal(structured.plan.attire.arrival_temperature_c, 4)
+  assert.equal(structured.plan.attire.observation_min.celsius, -1)
+  assert.ok(structured.plan.sky_highlights.length <= 2)
   assert.match(response.content[0].text, /관측 종료·출차.+12월 9일 오후 8:00.+야간 주차 이용 근거/)
   assert.ok(response.content[0].text.includes(structured.plan.journey.night_access_sources.parking))
+  assert.match(response.content[0].text, /관측 종료·출차[\s\S]+옷차림.*도착 기온 약 4°C[\s\S]+볼거리/)
+  assert.ok(response.content[0].text.includes(structured.plan.sky_highlights[0].name))
   assert.deepEqual(calls, [4])
   let currentReply = response
   const agentBody = () => ({ outputs: [{ outputs: [{ results: { message: { text: currentReply.content[0].text, data: {
@@ -214,6 +221,8 @@ test('the public parking record and forecast hold reach the demo with the date a
   assert.match(text, /황매산 정상주차장/)
   assert.match(text, /맨눈 관측 유망/)
   assert.match(text, /관측 종료·출차 예상/)
+  assert.match(text, /관측 종료·출차 예상.*옷차림.*최저 체감 약 -1°C.*볼거리/s)
+  assert.ok(text.includes(structured.plan.sky_highlights[0].name))
   assert.doesNotMatch(text, /도보|보행/)
   assert.equal(parkingLink?.href, structured.plan.journey.maps.driving)
   t.diagnostic(`공개 지도·안내와 고정 예보·차량 경로 → ${structured.plan.place.name}, ${structured.plan.window.start_at}~${structured.plan.window.end_at}`)
@@ -226,5 +235,5 @@ test('the public parking record and forecast hold reach the demo with the date a
   t.diagnostic(`시연 화면 보류 → ${hold}`)
   assert.match(hold, /관측 추천 보류.*조회 한도.*예보가 관측 조건에 맞지 않는 시간이 있었어요/s)
   assert.match(hold, /가장 늦은 시각.*이후 참고 예보/s)
-  assert.doesNotMatch(get('#result').textContent, /차량 길찾기/)
+  assert.doesNotMatch(get('#result').textContent, /차량 길찾기|옷차림|볼거리/)
 })

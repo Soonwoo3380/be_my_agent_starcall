@@ -14,7 +14,7 @@ import nakedEyeSites from '../data/naked-eye-sites.json' with { type: 'json' }
 import parkingObservationSites from '../data/parking-observation-sites.json' with { type: 'json' }
 import viewpointHours from '../data/parking-viewpoint-hours.json' with { type: 'json' }
 import { mappedDailyAccess } from './parking-observation.mjs'
-import { baseForecastDays, extendedForecastDays, recheckForecastDays, weatherFields } from './observation-horizon.mjs'
+import { attireWeatherFields, baseForecastDays, extendedForecastDays, recheckForecastDays, weatherFields } from './observation-horizon.mjs'
 
 export { weatherFields }
 export const airFields = { pm2_5: 'μg/m³', pm10: 'μg/m³' }
@@ -35,22 +35,27 @@ export function source(key, details = {}) {
   return { ...immutableSources[key], ...details }
 }
 
-async function forecast(points, provider, fields, signal, forecastDays) {
+async function forecast(points, provider, fields, signal, forecastDays, optionalFields = {}) {
   const url = providerUrl(provider)
   url.search = new URLSearchParams({
     latitude: points.map(p => p.lat).join(','), longitude: points.map(p => p.lng).join(','),
-    hourly: Object.keys(fields).join(','), timezone: 'Asia/Seoul', forecast_days: String(forecastDays),
+    hourly: [...Object.keys(fields), ...Object.keys(optionalFields)].join(','), timezone: 'Asia/Seoul', forecast_days: String(forecastDays),
   }).toString()
   const data = locationResponses(await requestJson(url, { signal }, 10_000), points.length)
   return data.map(item => {
     const hourly = item?.hourly
+    const validSeries = ([key, unit]) => item.hourly_units?.[key] === unit && Array.isArray(hourly[key]) &&
+      hourly[key].length === hourly.time.length && hourly[key].every(value => value === null || Number.isFinite(value))
     if (item?.timezone !== 'Asia/Seoul' || !Array.isArray(hourly?.time) || !hourly.time.length ||
       !hourly.time.every(t => typeof t === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:00$/.test(t) &&
         Number.isFinite(Date.parse(t + '+09:00'))) ||
       hourly.time.some((t, i) => i && Date.parse(t + '+09:00') - Date.parse(hourly.time[i - 1] + '+09:00') !== hourMs) ||
-      !Object.entries(fields).every(([k, v]) => item.hourly_units?.[k] === v && hourly[k]?.length === hourly.time.length &&
-        Array.isArray(hourly[k]) && hourly[k].every(x => x === null || Number.isFinite(x)))) return null
-    return hourly
+      !Object.entries(fields).every(validSeries)) return null
+    const validated = { ...hourly }
+    for (const field of Object.entries(optionalFields)) {
+      if (!validSeries(field)) delete validated[field[0]]
+    }
+    return validated
   })
 }
 
@@ -117,19 +122,24 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
   // Cache successful provider batches for the same short lifetime as an observing plan.
   // Aborted requests and missing hourly rows are never shared across callers.
   const forecastCache = new Map()
-  async function forecasts(points, signal, { forecastDays = baseForecastDays } = {}) {
+  async function forecasts(points, signal, { forecastDays = baseForecastDays, includeAttire = false } = {}) {
     if (![baseForecastDays, extendedForecastDays, recheckForecastDays].includes(forecastDays)) {
       throw new RangeError('관측 예보 기간은 4일, 7일 또는 14일이어야 합니다.')
     }
     const now = clock()
     const day = new Date(now + 9 * hourMs).toISOString().slice(0, 10)
-    const key = `${day}:${forecastDays}:` + points.map(p => p.lat + ',' + p.lng).join(';')
+    const key = `${day}:${forecastDays}:${includeAttire}:` + points.map(p => p.lat + ',' + p.lng).join(';')
     signal.throwIfAborted()
     const cached = forecastCache.get(key)
     if (cached && now >= cached.at && now - cached.at < forecastPlanLifetimeMs) return cached.rows
     const airDays = Math.min(forecastDays, globalAirForecastDays)
+    const weather = forecast(points, providers.weather, weatherFields, signal, forecastDays,
+      includeAttire ? attireWeatherFields : undefined).catch(error => {
+      if (!includeAttire || error.status !== 400 || signal.aborted) throw error
+      return forecast(points, providers.weather, weatherFields, signal, forecastDays)
+    })
     const settled = await Promise.allSettled([
-      forecast(points, providers.weather, weatherFields, signal, forecastDays),
+      weather,
       forecast(points, providers.air, airFields, signal, airDays),
     ])
     signal.throwIfAborted()

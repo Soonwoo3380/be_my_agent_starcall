@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { baseForecastDays, extendedForecastDays, forecastLimitKst, observationForecastWindow, usableWeatherCoverage } from '../src/observation-horizon.mjs'
+import { attireWeatherFields, baseForecastDays, extendedForecastDays, forecastLimitKst, observationForecastWindow,
+  restoreBaseWeather, usableWeatherCoverage } from '../src/observation-horizon.mjs'
 import { createObservationPlanner } from '../src/plan-observation.mjs'
 import { airFields, createProviders, weatherFields } from '../src/providers.mjs'
 
@@ -77,6 +78,66 @@ test('a partial seven-day provider result remains usable for its delivered hours
   assert.equal(usableWeatherCoverage(partial).end, kst('2026-12-12T23:00'))
   assert.equal(usableWeatherCoverage(full).end, kst('2026-12-15T23:00'))
   assert.equal(weatherCalls, 2)
+})
+
+test('attire fields share the original weather request and invalid optional data does not invalidate the forecast', async t => {
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    const { pathname, searchParams } = new URL(url)
+    requests.push([pathname, searchParams.get('hourly')])
+    if (pathname !== '/v1/forecast') return Response.json(forecastHours(4, airFields))
+    const includeAttire = searchParams.get('hourly').includes('temperature_2m')
+    const sample = forecastHours(4, includeAttire ? { ...weatherFields, temperature_2m: '°C', wind_speed_10m: 'm/s' } : weatherFields)
+    return Response.json(sample)
+  })
+  const api = createProviders({ env: {}, clock: () => now })
+  const [legacy] = await api.forecasts(points, signal)
+  const [enriched] = await api.forecasts(points, signal, { includeAttire: true })
+  await api.forecasts(points, signal, { includeAttire: true })
+  assert.equal(requests.length, 4)
+  assert.equal(requests[2][1], [...Object.keys(weatherFields), ...Object.keys(attireWeatherFields)].join(','))
+  assert.equal(legacy.weather.value.temperature_2m, undefined)
+  assert.equal(enriched.weather.status, 'available')
+  assert.equal(enriched.weather.value.temperature_2m.length, 96)
+  assert.equal(enriched.weather.value.apparent_temperature, undefined)
+  assert.equal(enriched.weather.value.wind_speed_10m, undefined)
+  assert.deepEqual(usableWeatherCoverage(enriched), usableWeatherCoverage(legacy))
+})
+
+test('restoring missing early forecast rows keeps attire values aligned to their actual timestamps', () => {
+  const fields = { ...weatherFields, ...attireWeatherFields }
+  const earlier = forecastHours(4, fields).hourly
+  const latest = forecastHours(7, fields).hourly
+  for (const key of Object.keys(latest)) latest[key] = latest[key].slice(1)
+  latest.temperature_2m[0] = 8
+  latest.apparent_temperature[0] = -3
+  const result = restoreBaseWeather({ weather: { value: latest } }, { weather: { value: earlier } }).weather
+  assert.equal(result.value.time[0], '2026-12-09T00:00')
+  assert.deepEqual(result.value.temperature_2m.slice(0, 2), [1, 8])
+  assert.deepEqual(result.value.apparent_temperature.slice(0, 2), [1, -3])
+
+  const complete = forecastHours(7, fields).hourly
+  complete.apparent_temperature[0] = null
+  const attireOnly = restoreBaseWeather({ weather: { value: complete } }, { weather: { value: earlier } }).weather
+  assert.equal(attireOnly.value.apparent_temperature[0], 1)
+  assert.equal(attireOnly.reused_base_weather, undefined)
+})
+
+test('if optional variables are rejected the provider retries only the required weather variables', async t => {
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    const { pathname, searchParams } = new URL(url)
+    if (pathname !== '/v1/forecast') return Response.json(forecastHours(4, airFields))
+    const hourly = searchParams.get('hourly')
+    requests.push(hourly)
+    if (hourly.includes('temperature_2m')) return new Response(null, { status: 400 })
+    return Response.json(forecastHours(4, weatherFields))
+  })
+  const [result] = await createProviders({ env: {}, clock: () => now }).forecasts(points, signal, { includeAttire: true })
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1], Object.keys(weatherFields).join(','))
+  assert.equal(result.weather.status, 'available')
+  assert.equal(result.weather.value.temperature_2m, undefined)
 })
 
 function plannerWithLocalForecast(clearAfter, deliveredDays = extendedForecastDays) {

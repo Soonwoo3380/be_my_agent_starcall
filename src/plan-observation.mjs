@@ -6,7 +6,8 @@ import { observingEnvironment } from '../core/observing-environment.mjs'
 import { arrivalForecast, moonConditionAt } from '../core/observation-window.ts'
 import { kakaoDriveLink, kakaoMapLink, kakaoWalkLink } from './kakao-maps.mjs'
 import { hourMs, source } from './providers.mjs'
-import { skyTargets } from './sky-targets.mjs'
+import { observationSky, skyTargets } from './sky-targets.mjs'
+import { observationAttire } from './observation-attire.mjs'
 import { moonlessObservationSlots } from './naked-eye-sky.mjs'
 import { observationAccess, observationRoundTripTimes } from './observation-access.mjs'
 import { parkingSkyEvidence, parkingVisitAccess } from './parking-observation.mjs'
@@ -204,8 +205,9 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
   const selected = ranked.slice(0, destinationLimit)
   const points = selected.map(row => row.candidate.parking)
   const rows = await rowsFor(points, stats.forecasts, async batch => {
-    const result = await (providers.forecasts ? providers.forecasts(batch, signal, { forecastDays }) :
-      providers.conditions(batch, signal, undefined, { forecastDays }))
+    const options = { forecastDays, includeAttire: forecastDays !== recheckForecastDays }
+    const result = await (providers.forecasts ? providers.forecasts(batch, signal, options) :
+      providers.conditions(batch, signal, undefined, options))
     return result.map((row, i) => withBaseWeather(batch[i], row, forecastDays, shared, search))
   })
   const lightPoints = selected.flatMap(({ candidate, regional }, i) =>
@@ -239,13 +241,15 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
       if (mapped && !view.site.published_day_access_area) candidate = { ...candidate, site: { ...candidate.site,
         access: { source: mapped, hours: { checked_date_kst: geometry.checkedDate, always_open: true } } } }
     }
-    const sky = parkingSkyEvidence(point, providers.nakedEyeEvidence?.(point), candidate.site, row, now)
+    const evidence = providers.nakedEyeEvidence?.(point)
+    const sky = parkingSkyEvidence(point, evidence, candidate.site, row, now)
     stats.skyEvidence.set(key, sky.status)
     if (!candidate.site?.same_site || !['documented_dark_open_sky', 'promising_parking_sky'].includes(sky.status)) {
       if (!['parking_light_bright', 'sky_below_benchmark', 'sky_view_obstructed'].includes(sky.status)) gap('naked_eye_evidence_missing')
       stats.nearestSkyRejection = Math.min(stats.nearestSkyRejection, haversineMeters(origin, point))
       return
     }
+    const skyline = candidate.site.skyline ?? sky.site?.skyline ?? evidence?.skyline
     function recordOutcome(reason) {
       if (!stats.parkingOutcomes.has(reason)) stats.parkingOutcomes.set(reason, new Set())
       stats.parkingOutcomes.get(reason).add(key)
@@ -330,7 +334,7 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
         if (slot.weatherBlocked) { shared.weatherBlockedPlaces.add(key); continue }
         if (slot.moonBlocked) { shared.moonBlockedPlaces.add(key); continue }
         stats.roundTrips.add(key)
-        choices.push({ ...slot, point, sky, parkingAccess: { candidate, geometry, arrival: arrive, from: slot.from },
+        choices.push({ ...slot, point, sky, skyline, parkingAccess: { candidate, geometry, arrival: arrive, from: slot.from },
           journey: { totalSeconds: drive, departure: depart, output: {
           mode: 'car', parking_only: true, departure_at: formatTime(depart), driving_seconds: drive,
           arrival_at: formatTime(arrive), parking_arrival_at: formatTime(arrive), observation_end_at: formatTime(slot.until),
@@ -734,6 +738,9 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
           forecast_coverage: coverage.byPlace[pointKey(chosen.point)] } }
       const nearbyReason = (nearby || useDarkSky) && chosen.journey ? nearbyPlanReason(chosen, origin, search, stats) : null
       const parkingNotes = useDarkSky ? parkingDecisionNotes(chosen, ranked, best ? null : today, now) : {}
+      const sky = useDarkSky ? observationSky(chosen.point, chosen.at, chosen.skyline) : { sky_targets: chosen.targets }
+      const attire = useDarkSky && observationAttire(stats.conditions.get(pointKey(chosen.point))?.weather?.value,
+        chosen.journey.output.parking_arrival_at, chosen.from, chosen.until)
       return { ...result, status: chosen.night === today ? 'observe_today' : 'observe_later',
         ...(chosen.night !== today && (!useDarkSky || !best && slots.some(slot => slot.night === today) && !ranked.some(slot => slot.night === today)) && { tonight_reason: useDarkSky ?
           '오늘 밤은 확인한 범위에서 별이 많은 하늘과 야간 접근 조건을 함께 충족한 계획을 찾지 못했어요.' : nearby && chosen.journey &&
@@ -743,11 +750,12 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
         plan: { place: chosen.point, observe_at: formatTime(chosen.at), observing_night: chosen.night,
           window: { start_at: formatTime(chosen.from), end_at: formatTime(chosen.until) },
           conditions: summarizedConditions(chosen),
-          sky_targets: useDarkSky ? skyTargets(chosen.point, chosen.at, chosen.skyline) : chosen.targets,
           ...(useDarkSky && { sky_quality: summarizedSkyQuality(chosen),
             forecast_coverage: coverage.byPlace[pointKey(chosen.point)] }),
           ...(chosen.at > forecastLimitKst(now, baseForecastDays) && { forecast_recheck_recommended: true }),
           ...(chosen.journey ? { journey: chosen.journey.output } : {}),
+          ...(attire && { attire }),
+          ...sky,
           ...parkingNotes,
           ...(nearbyReason && { nearby_reason: nearbyReason }),
           ...(chosen.travelValue && { travel_value: chosen.travelValue }) } }

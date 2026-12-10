@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
-import { parkingHoldConclusion, parkingSearchDisplay } from '../src/observation-plan-answer.mjs'
+import { parkingHoldConclusion, parkingHoldDetail, parkingSearchDisplay } from '../src/observation-plan-answer.mjs'
 
 const endpoint = 'https://byeolbureum-8ac365.agent.be-myagent.ai/agent/v1/run'
 const staticFiles = new Map([
@@ -30,7 +30,9 @@ export function readRun(body) {
   const parkingSearch = search?.parking_only || search?.viewing_goal === 'naked_eye_sky'
   return { answer, observation: { status, reason, tonight_reason, plan, search, recheck,
     ...(parkingSearch && { parking_display: parkingSearchDisplay(search) }),
-    ...(parkingSearch && status === 'no_plan' && !recheck && { hold_conclusion: parkingHoldConclusion(search) }),
+    ...(parkingSearch && status === 'no_plan' && !recheck && {
+      hold_conclusion: parkingHoldConclusion(search), hold_detail: parkingHoldDetail(search),
+    }),
   } }
 }
 

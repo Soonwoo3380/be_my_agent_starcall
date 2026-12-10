@@ -903,3 +903,73 @@ test('different lots can explain a driving limit breach and missing nighttime ac
   assert.match(result.answer, /1곳은 주행 한도 30분을 초과했어요/)
   assert.match(result.answer, /1곳은 관측 시간의 야간 진입·출차나 현장 이용 여부를 확인하지 못했어요/)
 })
+
+test('a matched lot keeps its own pre-route reason when a longer forecast checks other regions', async t => {
+  const sites = [near, ...Array.from({ length: 12 }, (_, i) => ({
+    name: `합성 검토 주차장 ${i + 1}`, lat: 35.42 + i * .01, lng: 128.50,
+  }))]
+  const { plan, calls } = await fixture(t, {
+    sites, records: [proof(near), proof(sites[1])], connected: () => false,
+    regionCloud: (_, point, days) => point.lat === near.lat ? (days === 4 ? 0 : 100) : 15,
+    overrides: {
+      async resolve() { return { name: '범물2동', lat: 35.81753, lng: 128.64343 } },
+      async confirmKakaoParking(point) {
+        return point.lat === near.lat ? { status: 'verified', place: {
+          ...point, name: '합성 등록 주차장', id: '501', url: 'https://place.map.kakao.com/501',
+        } } : { status: 'unlisted' }
+      },
+    },
+  })
+  const result = await plan({ origin: '범물2동', viewing_goal: 'naked_eye_sky' })
+  const { search } = result
+  t.diagnostic(JSON.stringify({ status: result.status, final_pass_points: search.examined_places,
+    matched: search.kakao_parking_matched, routes: search.driving_routes_checked,
+    reasons: search.parking_candidate_outcomes, matched_outcomes: search.matched_parking_outcomes,
+    answer: result.answer }))
+  assert.equal(result.status, 'no_plan')
+  assert.deepEqual(calls.days, [4])
+  assert.equal(search.examined_places, 0)
+  assert.equal(search.kakao_parking_matched, 1)
+  assert.equal(search.driving_routes_checked, 0)
+  assert.equal(search.point_forecast_places_checked, 1)
+  assert.deepEqual(search.matched_parking_outcomes, [{
+    kakao_place_id: '501', name: '합성 등록 주차장', forecast_days: 4, forecast_status: 'checked',
+    route_lookup_attempted: false, reasons: ['night_access_unverified'],
+  }])
+  assert.match(result.answer, /합성 등록 주차장.*4일 예보 검토 결과.*야간 진입·출차/)
+  assert.doesNotMatch(result.answer, /합성 등록 주차장[^\n]+등록 미확인/)
+})
+
+test('a region with clear skies tonight can still qualify as the documented fallback for another night', async t => {
+  const sites = Array.from({ length: 13 }, (_, i) => ({
+    name: `합성 야간 관측지 ${i + 1}`, lat: 35.8 - i * .01, lng: 128.5,
+  }))
+  const later = sites.at(-1)
+  const alwaysOpen = { source: 'https://example.org/parking', hours: { checked_date_kst: '2026-12-01', always_open: true } }
+  const laterHours = { source: 'https://example.org/viewing', hours: {
+    checked_date_kst: '2026-12-08', dates: { '2026-12-08': [], '2026-12-09': [['18:00', '24:00']] },
+  } }
+  const record = proof(later)
+  record.site.access = laterHours
+  const { plan, calls } = await fixture(t, { sites, records: [record],
+    cloud: (_, point) => point.lat === later.lat ? 28 : 4,
+    overrides: {
+      async parkingRegions() {
+        return sites.map(point => ({ ...point, id: key(point), name: point.name,
+          publishedParking: point === later ? [{
+            parking: point, access: { parking: alwaysOpen },
+            site: { same_site: true, source: laterHours.source, access: laterHours },
+          }] : [] }))
+      },
+    },
+  })
+  const result = await plan({ ...request, observe_until: '2026-12-10T06:00+09:00' })
+  assert.equal(result.status, 'observe_later')
+  assert.equal(result.plan.place.name, later.name)
+  assert.equal(result.plan.observing_night, '2026-12-09')
+  assert.equal(calls.regions.length, 12)
+  assert.deepEqual(calls.routes, [key(later)])
+  assert.match(result.answer, /합성 야간 관측지 13.*12월 9일/)
+  assert.match(result.answer, /차량.*길찾기/)
+  t.diagnostic(`같은 12개 지역 예산 → ${result.status}, ${result.answer.split('\n')[0]}, 차량 경로 ${calls.routes.length}건`)
+})

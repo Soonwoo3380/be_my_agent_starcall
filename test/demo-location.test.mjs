@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm'
 import { createDemoServer, readRun } from '../demo/server.mjs'
 
 const location = { lat: 35.889, lng: 128.616 }
-const question = '내 위치에서 별 볼 수 있는 곳 찾아줘.'
+const question = '오늘 별 볼 수 있는 곳 찾아줘'
 
 async function submitToServer(server, body) {
   const request = Readable.from([Buffer.from(JSON.stringify(body))])
@@ -88,6 +88,15 @@ test('parking registration attempts, matches and gaps carry the same meaning to 
     assert.doesNotMatch(answer, /등록 확인 1곳|확인된 주차장 1곳|반경|직선거리/)
   }
   assert.match(demo.textContent, /등록 조회 실패 0건/)
+  result.search.kakao_parking_checked = 2
+  result.search.kakao_parking_matched = 1
+  result.search.point_forecast_places_checked = 1
+  result.search.matched_parking_outcomes = [{
+    kakao_place_id: '501', name: '합성 등록 주차장', forecast_days: 4, forecast_status: 'checked',
+    route_lookup_attempted: false, reasons: ['night_access_unverified'],
+  }]
+  const matched = await renderToolReply('plan_stargazing', result)
+  assert.match(matched.textContent, /합성 등록 주차장.*야간 진입·출차.*주차장 좌표 예보 검토 1곳/s)
 })
 
 test('focused evaluation shows the tool answer without unrelated search details', async () => {
@@ -107,7 +116,6 @@ test('demo asks for location after the button, handles denial, and removes coord
   }
   const requests = []
   let allow, deny
-  get('#prompt').defaultValue = '경북대 근처에서 별 볼 수 있는 곳 찾아줘.'
   get('#prompt').value = '내가 쓴 질문'
   runInNewContext(script, {
     document: { querySelector: get, createElement: () => new Element() },
@@ -125,7 +133,7 @@ test('demo asks for location after the button, handles denial, and removes coord
   await get('#observation-form').fire('submit')
   assert.deepEqual(requests.at(-1), { prompt: '내가 쓴 질문' })
 
-  get('#prompt').value = get('#prompt').defaultValue
+  get('#prompt').value = ''
   get('#locate').fire('click')
   allow({ coords: { latitude: location.lat, longitude: location.lng } })
   assert.match(get('#location-status').textContent, /현재 위치 사용 중/)

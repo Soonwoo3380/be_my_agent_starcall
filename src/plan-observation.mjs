@@ -289,7 +289,8 @@ async function collectPromisingRegions({ providers, origin, signal, slots, now, 
     if (nightSlots.length) {
       const tonight = nightSlots.filter(slot => slot.night === today)
       const rank = evidenceRank(!best && tonight.length ? tonight : nightSlots)
-      promising.push({ region, lightRank, evidenceRank: rank, windows: nightSlots, watch: nightSlots[0] })
+      const laterVisitEvidence = evidenceRank(nightSlots.filter(slot => slot.night !== today)) === 0
+      promising.push({ region, lightRank, evidenceRank: rank, laterVisitEvidence, windows: nightSlots, watch: nightSlots[0] })
     }
     else if (complete) {
       let weatherBlocked = assessed.weatherBlocked, moonBlocked = []
@@ -377,7 +378,12 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
     }
     const listing = await shared.parkingChecks.get(key)
     signal.throwIfAborted()
-    if (listing?.status === 'verified' && listing.place?.id) return { ...item, destination: { ...listing.place, kind: 'parking' } }
+    if (listing?.status === 'verified' && listing.place?.id) {
+      const assessment = { kakao_place_id: listing.place.id, name: listing.place.name,
+        forecast_days: forecastDays, forecast_status: 'not_checked', reasons: new Set() }
+      if (!shared.matchedParkingAssessments.has(key)) shared.matchedParkingAssessments.set(key, assessment)
+      return { ...item, destination: { ...listing.place, kind: 'parking' }, assessment }
+    }
     const reason = listing?.status === 'unlisted' ? 'kakao_parking_unlisted' :
       listing?.reason === 'kakao-parking-ambiguous' ? 'kakao_parking_ambiguous' : 'kakao_parking_unavailable'
     if (reason !== 'kakao_parking_unlisted') gap(reason)
@@ -400,9 +406,10 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
     await rowsFor(lightPoints, shared.lights, batch => providers.screenLight(batch, signal, now))
   }
   const maxDrivingSeconds = (args.max_travel_minutes ?? Infinity) * 60
-  await mapLimited(selected, async ({ candidate, geometry, regional, destination }, i) => {
+  await mapLimited(selected, async ({ candidate, geometry, regional, destination, assessment }, i) => {
     const point = candidate.parking
     const key = pointKey(point)
+    shared.matchedParkingAssessments.set(key, assessment)
     const row = { ...rows[i], regional: regional ?? rows[i]?.regional, nightlight: rows[i]?.nightlight ?? shared.lights.get(key) }
     stats.conditions.set(key, row)
     const span = noteWeather(coverage, row, point)
@@ -410,7 +417,13 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
     const assessed = assessSite(point, row, slots, now, {}, collectWeatherBlocked, true, coverage.compared)
     const end = slots.at(-1).until
     const forecastMissing = !span || span.start > slots[0].from || span.end < end || assessed.counts.insufficient_data > 0
+    assessment.forecast_status = forecastMissing ? 'incomplete' : 'checked'
+    if (span?.start <= end && span.end >= slots[0].from) shared.examinedParkingForecasts.add(key)
     if (forecastMissing) gap('candidate_forecast_missing')
+    const recordOutcome = reason => {
+      assessment.reasons.add(reason)
+      noteParkingOutcome(stats, reason, key)
+    }
     if (assessed.suitable.length) search.weather_qualified_places++
     if (candidate.site?.map_point) {
       const [view] = await providers.regionalData([candidate.site.map_point], now)
@@ -422,11 +435,11 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
     const sky = parkingSkyEvidence(point, evidence, candidate.site, row, now, geometry)
     stats.skyEvidence.set(key, sky.status)
     if (!candidate.site?.same_site || !['documented_dark_open_sky', 'promising_parking_sky'].includes(sky.status)) {
+      assessment.reasons.add(sky.status)
       if (!['parking_light_bright', 'sky_below_benchmark', 'sky_view_obstructed'].includes(sky.status)) gap('naked_eye_evidence_missing')
       return
     }
     const skyline = candidate.site.skyline ?? sky.site?.skyline ?? evidence?.skyline
-    const recordOutcome = reason => noteParkingOutcome(stats, reason, key)
     const moonBlocked = collectWeatherBlocked && !forecastMissing && assessed.counts.moonlit_or_short > 0
       ? assessSite(point, row, slots, now, {}, false, false, coverage.compared).suitable.filter(slot => slot.current.moonAltitude > 0)
         .map(slot => ({ ...slot, moonBlocked: true })) : []
@@ -434,6 +447,7 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
     if (!windows.length) {
       if (forecastMissing) recordOutcome('forecast_missing')
       else if (assessed.counts.poor_weather) recordOutcome('parking_weather_unfavorable')
+      else assessment.reasons.add('observation_window_unconfirmed')
       return
     }
     // Check the published hours before spending a vehicle request. Arrival
@@ -472,11 +486,18 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
       if (accessible.some(slot => slot.moonBlocked)) shared.moonBlockedPlaces.add(key)
       shared.recheckRegions.add(region.id)
     }
-    if (!eligible.length) return
+    if (!eligible.length) {
+      assessment.reasons.add(accessible.some(slot => slot.weatherBlocked) ? 'parking_weather_unfavorable' : 'moonlit_window')
+      return
+    }
     async function checkRoute() {
       signal.throwIfAborted()
       if (!shared.routes.has(destination.id)) {
-        if (shared.routes.size >= routeBudget) { gap('driving_route_limit'); return }
+        if (shared.routes.size >= routeBudget) {
+          gap('driving_route_limit')
+          assessment.reasons.add('driving_route_limit')
+          return
+        }
         shared.routes.set(destination.id, providers.route(origin, destination, signal, { fastest: true, includeStraightLine: false }))
       }
       const route = await shared.routes.get(destination.id)
@@ -526,6 +547,7 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
         }
         if (!suitable) continue
         stats.roundTrips.add(key)
+        assessment.qualified = true
         choices.push({ ...slot, point, destination, sky, skyline, tightDeparture,
           parkingAccess: { candidate, geometry, arrival: arrive, from: slot.from },
           journey: { totalSeconds: drive, departure: depart, output: {
@@ -571,6 +593,20 @@ function registrationCounts(shared) {
     kakao_parking_unmatched: unmatched, kakao_parking_failed: failed }
 }
 
+function matchedParkingReview(shared) {
+  // The registration lookup can be reused across forecast passes. Keep the
+  // last assessment that actually reached a result for each mapped lot.
+  const matches = new Map()
+  for (const assessment of shared.matchedParkingAssessments.values()) {
+    const { kakao_place_id: id, qualified, reasons, ...fields } = assessment
+    const previous = matches.get(id)
+    if (previous && previous.forecast_days > fields.forecast_days) continue
+    matches.set(id, { kakao_place_id: id, ...fields, route_lookup_attempted: shared.routes.has(id),
+      reasons: qualified ? [] : [...reasons] })
+  }
+  return { matched_parking_outcomes: [...matches.values()], point_forecast_places_checked: shared.examinedParkingForecasts.size }
+}
+
 async function collectRegionalParkingOptions(params) {
   const { gap, choices, collectWeatherBlocked } = params
   const { promising, blocked } = await collectPromisingRegions(params)
@@ -582,7 +618,7 @@ async function collectRegionalParkingOptions(params) {
     // out, the final slot can check a documented alternative on a later night.
     if (!params.best && i === parkingRegionLimit - 1 && entry.watch.night === params.today &&
         entry.evidenceRank > 0 && !choices.length) {
-      next = promising.slice(parkingRegionLimit).find(item => item.watch.night !== params.today && item.evidenceRank === 0) ?? entry
+      next = promising.slice(parkingRegionLimit).find(item => item.evidenceRank === 0 || item.laterVisitEvidence) ?? entry
     }
     await collectParkingOptions({ ...params, region: next.region, regionalWindows: next.windows })
   }
@@ -850,6 +886,7 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
     const directExtended = useDarkSky && start > horizon.extensionLimit && start <= extensionLimit
     const mayExtend = initialDays === baseForecastDays && requestedEnd > forecastLimitKst(now, baseForecastDays)
     const shared = { routes: new Map(), parkingChecks: new Map(), listingOutcomes: new Map(), regionalParkingHints: new Map(),
+      matchedParkingAssessments: new Map(), examinedParkingForecasts: new Set(),
       comparedVisitRanges: new Map(), latestForecast: -Infinity,
       overLimit: new Set(), discovery: new Map(), baseWeather: new Map(),
       regionalBaseWeather: new Map(), recheckRegions: new Set(), lights: new Map(), weatherBlockedPlaces: new Set(), moonBlockedPlaces: new Set() }
@@ -942,7 +979,7 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
       }
       if (shared.overLimit.size) search.driving_routes_over_limit = shared.overLimit.size
       if (useDarkSky) {
-        Object.assign(search, registrationCounts(shared))
+        Object.assign(search, registrationCounts(shared), matchedParkingReview(shared))
         search.compared_ranges = comparedRanges(coverage.compared)
         shared.latestForecast = Math.max(shared.latestForecast, coverage.through)
         search.forecast_available_to = Number.isFinite(shared.latestForecast) ? formatTime(shared.latestForecast) : null
@@ -981,7 +1018,7 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
           ? plan.observing_night === today : earlierTravel < (chosen.journey?.totalSeconds ?? 0))
         if (preferEarlier && departureAt >= completedAt && (!refreshed || refreshed.suitable.length)) {
           return { ...earlier, search: { ...earlier.search, incomplete: true, driving_routes_checked: shared.routes.size,
-            ...registrationCounts(shared),
+            ...registrationCounts(shared), ...matchedParkingReview(shared),
             compared_ranges: search.compared_ranges, forecast_available_to: search.forecast_available_to,
             gaps: [...new Set([...earlier.search.gaps, ...search.gaps])] } }
         }
@@ -1043,7 +1080,7 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
       const recheck = await evaluate(recheckForecastDays)
       if (recheck.recheck) return recheck
       const gaps = [...new Set([...weekly.search.gaps, ...recheck.search.gaps])]
-      const extended = { ...weekly.search, gaps, incomplete: gaps.length > 0, ...registrationCounts(shared),
+      const extended = { ...weekly.search, gaps, incomplete: gaps.length > 0, ...registrationCounts(shared), ...matchedParkingReview(shared),
         forecast_available_to: recheck.search.forecast_available_to ?? weekly.search.forecast_available_to,
         followup_forecast_checked_to: recheck.search.forecast_checked_to,
         followup_compared_ranges: recheck.search.compared_ranges,

@@ -116,6 +116,9 @@ export function parkingSearchDisplay(search) {
   const scope = search.discovery_scope
   const highlights = []
   if (Number.isFinite(scope?.regions_checked)) highlights.push(`지역 예보 검토 ${scope.regions_checked}곳`)
+  if (Number.isFinite(search.point_forecast_places_checked)) {
+    highlights.push(`주차장 좌표 예보 검토 ${search.point_forecast_places_checked}곳`)
+  }
   if (search.kakao_parking_checked || search.driving_routes_checked) {
     for (const [label, value] of checks) {
       if (value !== '0건') highlights.push(`${label} ${value}`)
@@ -132,6 +135,30 @@ function parkingSearchSummary(search) {
 export function parkingHoldConclusion(search) {
   if (search.forecast_days === 14) return '요청한 날짜는 참고 예보로만 안내해요.'
   return search.incomplete ? '이번 탐색에서 방문 계획을 확정하지 못했어요.' : '확인한 조건에서 방문할 주차장을 찾지 못했어요.'
+}
+
+export function parkingHoldDetail(search) {
+  const matched = search.matched_parking_outcomes
+  if (!matched?.length || search.forecast_days === 14) return null
+  const beforeRoute = matched.filter(lot => !lot.route_lookup_attempted)
+  const lot = beforeRoute.find(lot => lot.reasons.length) ?? beforeRoute[0]
+  if (!lot) return null
+  const reasons = {
+    night_access_unverified: '해당 시간의 야간 진입·출차 또는 주차장 이용 근거를 확인하지 못했어요.',
+    night_access_closed: '확인한 관측 시간과 주차장 이용 시간이 맞지 않았어요.',
+    parking_view_unverified: '주차장 부지에서 하늘이 트여 있는지 확인하지 못했어요.',
+    parking_light_unverified: '주차장 주변의 어두움을 확인할 자료가 부족했어요.',
+    parking_light_bright: '주차장 주변 야간광이 관측 조건에 맞지 않았어요.',
+    sky_below_benchmark: '하늘 밝기 관측 자료가 추천 기준에 맞지 않았어요.',
+    sky_view_obstructed: '현장 자료에서 열린 시야를 확인하지 못했어요.',
+    parking_weather_unfavorable: '주차장 좌표의 구름·강수·시정 예보가 관측 조건에 맞지 않았어요.',
+    forecast_missing: '주차장 좌표의 관측 시간대 예보가 부족했어요.',
+    moonlit_window: '주차장을 이용할 수 있는 시간에 달빛 조건이 맞지 않았어요.',
+    observation_window_unconfirmed: '관측에 쓸 어두운 시간대를 확인하지 못했어요.',
+    driving_route_limit: '차량 경로 조회 한도에 도달했어요.',
+  }
+  const reason = lot.reasons.map(code => reasons[code]).find(Boolean) ?? '경로 조회로 넘어가지 못한 이유는 확인하지 못했어요.'
+  return `카카오맵 등록이 일치한 ${lot.name}의 ${lot.forecast_days}일 예보 검토 결과예요. ${reason}`
 }
 
 function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search }, originLine) {
@@ -185,7 +212,8 @@ export function formatObservationPlan(result) {
   }
   if (!plan) {
     if (isParkingSearch(search)) return [
-      `**${parkingHoldConclusion(search)}**\n**보류 이유** ${result.reason}`, parkingSearchSummary(search), originLine,
+      `**${parkingHoldConclusion(search)}**\n**보류 이유** ${result.reason}`,
+      parkingHoldDetail(search), parkingSearchSummary(search), originLine,
     ].filter(Boolean).join('\n\n')
     return [result.reason, search ? describeSearch(search) : null,
       originLine].filter(Boolean).join('\n\n')

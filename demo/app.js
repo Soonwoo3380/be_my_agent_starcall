@@ -248,7 +248,8 @@ function renderSearch(search, expanded = false, selectedCoverage, parkingDisplay
     ['주차장을 검토한 지역', [count(scope?.parking_regions_checked), regions(scope?.parking_regions)].filter(Boolean).join(' · ') || null],
     ['주차장 후보', parkingSearch ? count(search.discovered_places) : null],
     ...(parkingDisplay?.checks ?? []),
-    [parkingSearch ? '주차장 예보 검토' : '예보 검토 지점', count(search.examined_places)],
+    [parkingSearch ? '주차장 좌표 예보 검토' : '예보 검토 지점',
+      count(parkingSearch ? search.point_forecast_places_checked ?? search.examined_places : search.examined_places)],
     ['기상 조건에 맞는 후보', count(search.weather_qualified_places)],
     ['하늘과 시야의 근거', search.sky_evidence ? `${(search.sky_evidence.documented_dark_open_sky ?? 0) +
       (search.sky_evidence.promising_parking_sky ?? 0)}곳` : null],
@@ -295,6 +296,7 @@ function showObservation({ observation, answer }) {
     const parkingSearch = isParkingSearch(search)
     const message = observation.hold_conclusion && reason ? `보류 이유 · ${reason}` : reason
     const notice = showMessage(heading, message || (!parkingSearch && answer) || '관측 계획을 확인하지 못했어요.', status === 'no_plan' ? 'hold' : '')
+    if (observation.hold_detail) notice.append(element('p', 'answer-text', observation.hold_detail))
     if (parkingDisplay) {
       notice.append(element('h3', '', '확인 범위'), element('p', 'fine-print', parkingDisplay.summary))
     }
@@ -392,7 +394,7 @@ locate.addEventListener('click', () => {
   geolocation.getCurrentPosition(({ coords }) => {
     if (request !== locationRequest) return
     finishLocation({ lat: coords.latitude, lng: coords.longitude }, '현재 위치 사용 중')
-    if (!prompt.value.trim() || prompt.value === prompt.defaultValue) prompt.value = '내 위치에서 별 볼 수 있는 곳 찾아줘.'
+    if (!prompt.value.trim()) prompt.value = '오늘 별 볼 수 있는 곳 찾아줘'
   }, error => {
     if (request !== locationRequest) return
     const message = error.code === 1 ? '위치 권한이 거부됐어요.' : error.code === 3 ? '위치 확인 시간이 지났어요.' : '위치를 가져오지 못했어요.'

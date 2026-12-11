@@ -150,6 +150,22 @@ test('a public viewpoint card links to a vehicle access point and preserves the 
   assert.ok(hero.children.some(item => item.children?.some(link => link.href === driving)))
 })
 
+test('a regional result links to the observation site without implying a route or the user location', async () => {
+  const demo = await renderToolReply('plan_stargazing', {
+    status: 'observe_today', search_area: { name: '제주' },
+    plan: { place: { name: '합성 제주 전망대', lat: 33.3, lng: 126.45 },
+      observe_at: '2026-12-12T22:30:00+09:00',
+      window: { start_at: '2026-12-12T22:00:00+09:00', end_at: '2026-12-12T23:00:00+09:00' },
+      conditions: { max_cloud_cover_pct: 5 },
+      sky_quality: { moonless_window: true, site: { source: 'https://example.org/view' } },
+    },
+  })
+  assert.match(demo.textContent, /제주 관측 추천.*합성 제주 전망대.*관측 장소 위치/s)
+  assert.doesNotMatch(demo.textContent, /차량 이동 없음|차량 길찾기|출발하시나요/)
+  const locationLink = demo.children[0].children[1].children.find(child => child.textContent === '관측 장소 위치 ↗')
+  assert.match(locationLink.href, /,33\.3,126\.45$/)
+})
+
 test('an ambiguous origin shows the station choices and asks a single question', async () => {
   const result = { status: 'location_unresolved', reason: '출발지를 하나로 확인하지 못했습니다.',
     alternatives: [{ name: '가상역 1호선', address: '가상시 첫길 1' }, { name: '가상역 2호선', address: '가상시 다른길 2' }] }

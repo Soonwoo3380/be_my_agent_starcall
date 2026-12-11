@@ -367,6 +367,9 @@ function showMessage(title, message, tone = '') {
 
 function showObservation({ observation, answer }) {
   if (!observation) return showMessage('별부름 답변', answer)
+  if (observation.search_area) {
+    return showMessage(`${observation.search_area.name} 관측 장소`, answer, observation.status === 'no_plan' ? 'hold' : '')
+  }
   const { status, reason, tonight_reason: tonightReason, plan, search, recheck, parking_display: parkingDisplay } = observation
   if (recheck?.place?.name && recheck.observing_night) {
     const day = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'short' })

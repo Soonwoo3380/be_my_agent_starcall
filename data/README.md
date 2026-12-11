@@ -148,3 +148,9 @@ python tools/extract-parking-viewpoints.py south-korea-261201.osm.pbf data/parki
   --md5 b23bc2ac06625e859820c5b1f757c39d \
   --source https://download.geofabrik.de/asia/south-korea-261201.osm.pbf
 ```
+
+## 지역 관측 검색 경계
+
+`south-korea-adm1.json.gz`에는 브이월드 법정구역 2023-07-29 배포본을 WGS84로 변환·단순화한 자료에서 17개 시·도 경계를 추출해 담았습니다. 지역 검색 범위를 정하는 일반화된 경계이며 현장 출입 판정에는 쓰지 않습니다. 출처는 국토교통부 국가공간정보포털과 공공데이터포털입니다. [원본 제공과 이용 조건](https://www.data.go.kr/data/15123903/openapi.do) · [가공 자료와 변환 조건](https://github.com/KnellBalm/kr-admin-geojson#출처-및-가공)
+
+거린사슴전망대의 좌표는 저장된 OSM 전망대 노드에서 확인했고, 제주관광공사의 야간 관측 안내와 한국관광공사 관광정보를 옮긴 이용 시간 자료를 2026-12-11에 대조했습니다. 전망대는 지역 검색에서만 사용합니다. [OSM](https://www.openstreetmap.org/node/3785584607) · [비짓제주](https://www.visitjeju.net/kr/detail/view?contentsid=CNTS_200000000013886) · [이용 시간 자료](https://ktourmap.com/spotDetails.jsp?contentId=3015782)

@@ -12,5 +12,14 @@
       "source": "https://gnews.gg.go.kr/news/news_detail.do?number=202510021105394613C049&page=1&s_code=C401"
     },
     "hours": { "checked_date_kst": "2026-12-11", "always_open": true }
+  },
+  {
+    "id": "jeju-georinsaseum-viewpoint",
+    "name": "거린사슴전망대",
+    "lat": 33.3073805,
+    "lng": 126.4545616,
+    "source": "https://www.visitjeju.net/kr/detail/view?contentsid=CNTS_200000000013886",
+    "hours_source": "https://ktourmap.com/spotDetails.jsp?contentId=3015782",
+    "hours": { "checked_date_kst": "2026-12-11", "always_open": true }
   }
 ]

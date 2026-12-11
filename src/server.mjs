@@ -27,8 +27,10 @@ const outputBase = {
 const toolSpecs = {
   plan_stargazing: {
     title: '별 관측 계획 한 번에 찾기',
-    description: '일반적인 별 보기 요청은 viewing_goal=naked_eye_sky로 한 번 호출하세요. 지역의 하늘과 시간대, 야간에 사용할 수 있는 공개 관측 공간과 차량 경로를 비교합니다. 주차가 확인된 장소를 요청했을 때는 require_verified_parking을 true로 설정하세요. 공개 공간의 접근점만 확인한 결과는 차량 접근 가능 · 주차 미확인 표시와 접근 지점 링크를 그대로 전달하세요. 주차·출차·정차 위치를 추정하지 마세요. 허용한 날짜 안에서 편도 차량 시간이 짧은 후보를 고릅니다. 오늘 밤만 가능하면 시간을 제한하세요. 장소명이나 동의 후 받은 좌표를 origin에 넣으세요. 운전 한도나 원거리 이동 허용은 사용자가 명시한 경우에만 전달하세요. 보류 응답에 목적지나 길찾기를 추가하지 마세요. 8~14일 예보는 다시 확인할 참고 정보입니다. 밝은 별과 천체 중심 계획은 viewing_goal을 생략합니다.',
+    description: '일반적인 별 보기 요청은 viewing_goal=naked_eye_sky로 한 번 호출하세요. “제주 내에서 오늘 밤 별 볼 곳”처럼 지역 안의 관측지를 묻는 요청은 search_area=제주, tonight_only=true를 전달하고 origin과 이동 조건은 생략하세요. 지역 관측지는 하늘 조건과 야간 이용으로 비교합니다. 역·주소·좌표를 출발지로 준 이동 계획은 origin을 사용하고 허용한 날짜의 차량 시간을 비교합니다. 주차가 확인된 장소를 요청했을 때만 require_verified_parking=true를 전달하세요. 공개 공간의 접근점만 확인한 결과는 차량 접근 가능 · 주차 미확인 표시를 유지하세요. 운전 한도와 원거리 이동 허용은 사용자가 명시한 경우에만 전달하세요. 보류 응답에 목적지나 길찾기를 추가하지 마세요. 8~14일 예보는 다시 확인할 참고 정보입니다. 밝은 별과 천체 중심 계획은 viewing_goal을 생략합니다.',
     input: z.strictObject({ origin: location.optional(),
+      search_area: z.string().trim().min(2).max(40).optional().describe('출발 경로 없이 그 안의 관측지를 비교할 국내 시·도. 예: 제주, 강원도, 서울'),
+      tonight_only: z.boolean().optional().describe('오늘 밤으로 관측이 제한된 경우 true. 지역 안에서 오늘 밤 볼 곳을 물으면 true, 다른 날도 괜찮으면 생략'),
       viewing_goal: z.literal('naked_eye_sky').optional().describe('일반적인 별 보기 요청에서 별이 많이 보일 만한 넓은 밤하늘을 찾을 때 설정'),
       travel_mode: travelMode.optional(),
       max_travel_minutes: z.number().int().min(1).max(180).optional().describe('사용자가 지정한 편도 차량 주행 한도. 사용자가 지정하지 않으면 생략'),
@@ -43,7 +45,7 @@ const toolSpecs = {
       timing_preference: z.enum(['today_first', 'best_available']).optional().describe('날짜 상관없이 가장 좋은 때를 요청하면 best_available. 맨눈 주차 관측에서는 차량 시간이 같은 후보의 오늘 우선 여부에 적용'),
     }).refine(args => args.observe_at === undefined || args.observe_from === undefined && args.observe_until === undefined,
       '단일 관측 시각과 관측 구간을 함께 입력할 수 없습니다.'),
-    output: { origin: shape.optional(), search: shape.optional(), plan: shape.optional(),
+    output: { origin: shape.optional(), search_area: shape.optional(), search: shape.optional(), plan: shape.optional(),
       reason: z.string().optional(), tonight_reason: z.string().optional(), recheck: shape.optional() },
     formatAnswer: formatObservationPlan,
   },

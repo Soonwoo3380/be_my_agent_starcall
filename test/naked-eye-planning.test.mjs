@@ -29,7 +29,7 @@ async function fixture(t, { sites = [near, far], records = [proof(origin, 18), p
   visibility = () => 24_000, connected = () => true, recordedForecastDays = 7,
   publicView = false, routeMinutes = point => point.lat > 35.7 ? 25 : 45, onForecast = () => {},
   discoveryIncomplete = false, regionCloud = cloud, regionVisibility = visibility, originArea = () => undefined,
-  publishedSite = () => false, roadViews = [], overrides = {} } = {}) {
+  publishedSite = () => false, roadViews = [], overrides = {}, clock = () => now } = {}) {
   const calls = { routes: [], regions: [], regionDays: [], days: [], parking: [], events: [] }
   const evidence = new Map(records.map(record => [key(record.observationCoordinates), record]))
   function rows(points, forecastDays, cloudy = cloud, visible = visibility) {
@@ -100,7 +100,7 @@ async function fixture(t, { sites = [near, far], records = [proof(origin, 18), p
     },
     ...overrides,
   }
-  const server = createServer({ clock: () => now, providers })
+  const server = createServer({ clock, providers })
   const client = new Client({ name: 'naked-eye-planning-test', version: '1' })
   const [local, remote] = InMemoryTransport.createLinkedPair()
   t.after(async () => { await client.close(); await server.close() })
@@ -112,6 +112,49 @@ async function fixture(t, { sites = [near, far], records = [proof(origin, 18), p
     return { ...response.structuredContent, answer: response.content[0].text }
   } }
 }
+
+test('a regional tonight request compares viewpoints without resolving an origin or routing', async t => {
+  const view = { id: 'regional-view', name: '합성 제주 전망대', kind: 'public_view', lat: 33.3, lng: 126.45,
+    url: 'https://example.org/view' }
+  const open = { source: view.url, hours: { checked_date_kst: '2026-12-01', always_open: true } }
+  const { plan, calls } = await fixture(t, { sites: [], records: [proof(view)],
+    roadViews: [{ publicView: view, site: { same_site: true, source: view.url, access: open } }],
+    cloud: at => at < '2026-12-09T06:01' ? 8 : 0,
+    overrides: { resolve() { assert.fail('A search area is not an origin') },
+      route() { assert.fail('A regional result cannot have a route without an origin') } } })
+  for (const area of [{ search_area: '제주' }, { origin: '제주특별자치도', viewing_goal: 'naked_eye_sky' }]) {
+    const result = await plan({ ...area, tonight_only: true })
+    assert.equal(result.status, 'observe_today')
+    assert.equal(result.search_area.name, '제주')
+    assert.equal(result.plan.place.name, view.name)
+    assert.ok(Date.parse(result.plan.window.end_at) <= Date.parse('2026-12-09T06:00+09:00'))
+    assert.equal(result.origin, undefined)
+    assert.equal(result.plan.journey, undefined)
+    assert.match(result.answer, /합성 제주 전망대.*관측 장소 위치/s)
+    assert.doesNotMatch(result.answer, /출발하시나요|차량 길찾기/)
+  }
+  assert.equal(calls.routes.length, 0)
+})
+
+test('a cloudy regional tonight does not recommend another night or ask for an origin', async t => {
+  const { plan } = await fixture(t, { cloud: at => at < '2026-12-09T06:01' ? 100 : 0,
+    overrides: { resolve() { assert.fail('No origin should be resolved') } } })
+  const result = await plan({ search_area: '제주', tonight_only: true })
+  assert.equal(result.status, 'no_plan')
+  assert.equal(result.origin, undefined)
+  assert.equal(result.plan, undefined)
+  assert.match(result.answer, /제주에서 추천할 관측 장소를 확정하지 못했어요/)
+  assert.doesNotMatch(result.answer, /출발하시나요/)
+})
+
+test('an early morning search for tonight uses the coming evening on the Korean calendar', async t => {
+  const { plan } = await fixture(t, { clock: () => Date.parse('2026-12-08T04:00+09:00') })
+  const result = await plan({ search_area: '제주', tonight_only: true, observe_from: '2026-12-08T22:00+09:00' })
+  assert.equal(result.status, 'observe_today')
+  assert.equal(result.plan.observing_night, '2026-12-08')
+  assert.ok(Date.parse(result.plan.window.start_at) >= Date.parse('2026-12-08T22:00+09:00'))
+  assert.ok(Date.parse(result.plan.window.end_at) <= Date.parse('2026-12-09T06:00+09:00'))
+})
 
 test('a closer public viewpoint can lead without a parking registration or an exit instruction', async t => {
   const publicView = { id: 'public:test', name: '합성 야외 전망대', kind: 'public_view', lat: 35.83, lng: 128.49,

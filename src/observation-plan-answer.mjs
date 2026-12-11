@@ -82,13 +82,13 @@ function describeSearch(search, selectedCoverage) {
     `**확인 내역** 예보 검토 지점 ${search.examined_places}곳${dark}${weatherQualified}${routes}${driveQualified}${viable}. ${coverage}${forecastCoverage}${restored}${followup}`, selected].filter(Boolean).join('\n\n')
 }
 
-function describeNakedEyeSky(sky, conditions, window) {
+function describeNakedEyeSky(sky, conditions, window, viewLabel = '주차장 일대의 열린 시야 근거') {
   const { measurement, site } = sky
   if (!measurement) {
     const light = sky.regional_nightlight
     const source = light?.source ? ` [주변 위성 야간광](${light.source})은 ${text(light.period)} 자료예요.` : ''
     const lighting = sky.limitations?.includes('local_lighting_unverified') ? '현장 조명과 ' : ''
-    return `**맨눈 관측 유망** [주차장 일대의 열린 시야 근거](${site.source})가 있어요.${source} 관측 시간대에 달은 지평선 아래이고 구름은 최대 약 ${conditions.max_cloud_cover_pct.toFixed(0)}% 예보예요. ${lighting}실제 맨눈 가시성은 현장에서 확인하지 못했어요.`
+    return `**맨눈 관측 유망** [${viewLabel}](${site.source})가 있어요.${source} 관측 시간대에 달은 지평선 아래이고 구름은 최대 약 ${conditions.max_cloud_cover_pct.toFixed(0)}% 예보예요. ${lighting}실제 맨눈 가시성은 현장에서 확인하지 못했어요.`
   }
   const metric = { ground_sqm: `지상 SQM ${measurement.value} mag/arcsec²`, naked_eye_limit: `맨눈 한계등급 ${measurement.value}`,
     modelled_zenith_mpsas: `모델 추정 하늘 밝기 ${measurement.value} mag/arcsec²` }[measurement.kind]
@@ -258,6 +258,33 @@ function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search
 
 export function formatObservationPlan(result) {
   const { plan, search, recheck } = result
+  if (result.search_area) {
+    const area = text(result.search_area.name)
+    if (recheck) return [
+      `**${area} · ${text(recheck.place.name)}는 예보를 다시 확인할 후보예요.**`,
+      `${recheck.observing_night} 밤 · ${result.reason}`,
+    ].join('\n\n')
+    if (!plan) return [
+      `**${area}에서 추천할 관측 장소를 확정하지 못했어요.**`, result.reason,
+      search?.start_at && search?.end_at && `**탐색에 적용한 시간** ${whenWindow({ start_at: search.start_at, end_at: search.end_at })}`,
+    ].filter(Boolean).join('\n\n')
+
+    const place = text(plan.place.name)
+    const point = [plan.place.lat, plan.place.lng].every(Number.isFinite)
+      ? `https://map.kakao.com/link/map/${encodeURIComponent(plan.place.name)},${plan.place.lat},${plan.place.lng}` : null
+    const highlights = plan.sky_highlights?.map(item => `- ${text(item.name)} · ${item.direction} 하늘, 고도 약 ${item.altitude_deg}°`)
+    return [
+      `**${area} 관측 추천 · ${place} · ${whenWindow(plan.window)}**`,
+      result.tonight_reason,
+      describeNakedEyeSky(plan.sky_quality, plan.conditions, plan.window, '관측 지점의 열린 시야 근거'),
+      point && `[관측 장소 위치](${point})`,
+      plan.site_access_source && `[현장 야간 이용 근거](${plan.site_access_source})`,
+      plan.attire?.summary && `**옷차림** ${plan.attire.summary}`,
+      highlights?.length && `**볼거리 · ${when(plan.observe_at)} 기준**\n${highlights.join('\n')}`,
+      search?.incomplete && '일부 장소는 예보나 현장 정보를 확인하지 못했어요.',
+      plan.forecast_recheck_recommended && '관측일이 가까워지면 구름과 강수 예보를 다시 확인해 주세요.',
+    ].filter(Boolean).join('\n\n')
+  }
   const originLine = result.origin && (result.origin.representative || search?.exclude_origin)
     ? `출발 기준은 ${text(result.origin.name)}입니다.` : null
   if (recheck) {

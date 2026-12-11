@@ -14,6 +14,7 @@ import nakedEyeSites from '../data/naked-eye-sites.json' with { type: 'json' }
 import parkingObservationSites from '../data/parking-observation-sites.json' with { type: 'json' }
 import publicObservationSites from '../data/public-observation-sites.json' with { type: 'json' }
 import { createParkingRegions, createParkingRoadAreas, indexParkingSnapshot, originParkingRegionIds, parkingRegionId, sameSiteView } from './parking-regions.mjs'
+import { areaContains, observationAreaBoundary } from './observation-areas.mjs'
 import { attireWeatherFields, baseForecastDays, extendedForecastDays, recheckForecastDays, weatherFields } from './observation-horizon.mjs'
 
 export { weatherFields }
@@ -273,25 +274,27 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
     },
     observationWalk, nearbyWalkObservation, observationWalkCoverage,
     parkingGeometry: mappedParkingAt, confirmKakaoParking,
-    async parkingRegions(origin, signal, { includePublic = false } = {}) {
+    async parkingRegions(origin, signal, { includePublic = false, searchArea } = {}) {
       const boundary = await boundaryLoader().catch(() => null)
       signal.throwIfAborted()
       if (!boundary) return []
       if (!parkingAreasByBoundary.has(boundary)) parkingAreasByBoundary.set(boundary, createParkingRoadAreas(boundary))
       const areas = parkingAreasByBoundary.get(boundary)
-      const area = areas.roadArea(origin)
+      const area = searchArea ? `administrative:${searchArea.id}` : areas.roadArea(origin)
       if (!areas.regions.has(area)) {
-        const includesParking = point => areas.roadArea(point) === area
+        const extent = searchArea ? observationAreaBoundary(searchArea, boundary) : areas.boundaryFor(area)
+        const includesParking = searchArea ? point => areaContains(extent, point) : point => areas.roadArea(point) === area
         const labels = namedSites.map(site => ({ ...site, area: site.address.split(/\s+/).slice(0, 2).join(' ') }))
-        const cells = createParkingRegions(areas.boundaryFor(area), labels.filter(includesParking),
-          parkingObservationSites.filter(site => includesParking(site.parking)), publicObservationSites.filter(includesParking))
+        const cells = createParkingRegions(extent, labels.filter(includesParking),
+          parkingObservationSites.filter(site => includesParking(site.parking)),
+          publicObservationSites.filter(site => (searchArea || site.approach) && includesParking(site)))
         for (const region of cells.values()) region.includesParking = includesParking
         areas.regions.set(area, cells)
       }
       const cells = areas.regions.get(area)
-      const originId = parkingRegionId(origin)
+      const originId = origin && parkingRegionId(origin)
       const originRegion = cells.get(originId)
-      const originIds = originParkingRegionIds(origin)
+      const originIds = origin ? originParkingRegionIds(origin) : new Set()
       const regions = [...cells.values()].filter(region => region.id !== originId)
       if (originRegion) regions.unshift(originRegion)
       return regions.map(region => ({
@@ -309,17 +312,18 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
         return []
       }
     },
-    async parkingCandidatesInRegion(region, signal, { includePublic = false } = {}) {
+    async parkingCandidatesInRegion(region, signal, { includePublic = false, searchArea } = {}) {
       const snapshot = await snapshotLoader().catch(() => null)
       signal.throwIfAborted()
       const published = region.publishedParking ??
         parkingObservationSites.filter(({ parking }) => parkingRegionId(parking) === region.id)
       const byParking = new Map(published.map(row => [row.parking.url, row]))
       const publicCandidates = includePublic ? publicObservationSites.filter(point =>
-        parkingRegionId(point) === region.id && (!region.includesParking || region.includesParking(point)))
-        .map(({ id, name, lat, lng, source, approach, hours, closure }) => ({
+        (searchArea || point.approach) && parkingRegionId(point) === region.id &&
+        (!region.includesParking || region.includesParking(point)))
+        .map(({ id, name, lat, lng, source, approach, hours, hours_source, closure }) => ({
           publicView: { id: `public:${id}`, name, lat, lng, url: source, kind: 'public_view' },
-          approach, site: { same_site: true, source, access: { source, hours } },
+          approach, site: { same_site: true, source, access: { source: hours_source ?? source, hours } },
           ...(closure && { closure }),
         })) : []
       if (!snapshot) return { candidates: [...byParking.values()], publicCandidates, incomplete: true, available: false }
@@ -334,7 +338,7 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
       if (includePublic) {
         for (const view of publicViews.get(region.id) ?? []) {
           if (!region.includesParking || region.includesParking(view.publicView)) {
-            publicCandidates.push({ ...view, ...mappedPublicViewApproach(view.publicView, at) })
+            publicCandidates.push(searchArea ? view : { ...view, ...mappedPublicViewApproach(view.publicView, at) })
           }
         }
       }

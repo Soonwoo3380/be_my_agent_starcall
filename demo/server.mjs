@@ -7,7 +7,7 @@ import { extendedForecastDays, forecastLimitKst } from '../src/observation-horiz
 import { parkingForecastSummary } from '../src/plan-observation.mjs'
 import { createProviders, hourMs } from '../src/providers.mjs'
 
-const endpoint = 'https://byeolbureum-abc210.agent.be-myagent.ai/agent/v1/run'
+const endpoint = 'https://byeolbureum-b1f4de.agent.be-myagent.ai/agent/v1/run'
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
@@ -37,10 +37,11 @@ export function readRun(body) {
     throw new Error('Agent response did not contain an answer')
   }
   if (!observation) return { answer, observation: null }
-  const { status, tonight_reason, plan, search, recheck } = observation
+  const { status, tonight_reason, plan, search, recheck, search_area } = observation
   const reason = status === 'location_unresolved' ? formatObservationPlan(observation) : observation.reason
-  const parkingSearch = search?.parking_only || search?.viewing_goal === 'naked_eye_sky'
-  return { answer, observation: { status, reason, tonight_reason, plan, search, recheck,
+  const parkingSearch = !search_area && (search?.parking_only || search?.viewing_goal === 'naked_eye_sky')
+  return { answer: search_area ? formatObservationPlan(observation) : answer,
+    observation: { status, reason, tonight_reason, plan, search, recheck, search_area,
     ...(parkingSearch && { parking_display: parkingSearchDisplay(search) }),
     ...((plan?.journey?.parking_only || plan?.journey?.public_access) && { parking_plan_coverage: parkingPlanCoverage(search, status, plan),
       parking_trip_comparison: parkingTripComparison(plan) }),

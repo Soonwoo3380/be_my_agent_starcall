@@ -3,6 +3,7 @@ import test from 'node:test'
 import { createProviders } from '../src/providers.mjs'
 import { readSnapshot } from '../src/osm-snapshot.mjs'
 import { parkingRegionId } from '../src/parking-regions.mjs'
+import { observationArea } from '../src/observation-areas.mjs'
 
 const candidate = { name: '산마루 정상 주차장', lat: 35.48163, lng: 127.98242 }
 const mapPlace = { id: '12345', place_name: '산마루 정상주차장', category_group_code: 'PK6',
@@ -10,6 +11,29 @@ const mapPlace = { id: '12345', place_name: '산마루 정상주차장', categor
 const geometry = { accessible: true, bounds: { west: 127.982, south: 35.481, east: 127.983, north: 35.482 },
   contains: place => place.lat === 35.48164 && place.lng === 127.98242 }
 const signal = new AbortController().signal
+
+test('administrative searches include verified viewpoints inside their own province without an origin', async () => {
+  const provider = createProviders()
+  const jejuPoint = { lat: 33.3073805, lng: 126.4545616 }
+  const gapyeongPoint = { lat: 37.9970827, lng: 127.5263578 }
+  for (const [name, inside, outside, id] of [
+    ['제주', jejuPoint, gapyeongPoint, 'public:jeju-georinsaseum-viewpoint'],
+    ['경기도', gapyeongPoint, jejuPoint, 'public:gapyeong-starlight-garden'],
+  ]) {
+    const searchArea = observationArea(name)
+    const regions = await provider.parkingRegions(null, signal, { searchArea, includePublic: true })
+    const grid = regions.find(region => region.id === parkingRegionId(inside))
+    assert.ok(grid.includesParking(inside))
+    assert.ok(!grid.includesParking(outside))
+    assert.ok(regions.every(region => !region.origin_area && region.includesParking(region)))
+    const discovery = await provider.parkingCandidatesInRegion(grid, signal, { searchArea, includePublic: true })
+    assert.ok(discovery.publicCandidates.some(candidate => candidate.publicView.id === id))
+    if (name === '제주') {
+      const legacy = await provider.parkingCandidatesInRegion(grid, signal, { includePublic: true })
+      assert.ok(!legacy.publicCandidates.some(candidate => candidate.publicView.id === id))
+    }
+  }
+})
 
 test('the public inventory can include a roadside open viewpoint without requiring a Kakao parking pin', async () => {
   const provider = createProviders()

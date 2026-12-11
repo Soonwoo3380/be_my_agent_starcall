@@ -120,6 +120,35 @@ function observationSlots(start, end) {
   return slots
 }
 
+function slotSampleTimes({ from, at, until }, includeHours) {
+  const times = [from, at, until]
+  if (includeHours) {
+    for (let hour = (Math.floor(from / hourMs) + 1) * hourMs; hour < until; hour += hourMs) times.push(hour)
+  }
+  return times
+}
+
+export function parkingForecastSummary(row, from, until, sampleAt) {
+  const samples = slotSampleTimes({ from, at: sampleAt, until }, true)
+    .map(at => arrivalForecast(at, row?.weather?.value ?? null, null).weather.weather)
+  const coverage = (field, reduce) => {
+    const values = samples.map(sample => sample[field])
+    return values.every(Number.isFinite) ? reduce(...values) : null
+  }
+  const clouds = coverage('cloudCover', Math.max)
+  const rain = coverage('precipitationProbability', Math.max)
+  const visibility = coverage('visibility', Math.min)
+  if ([clouds, rain, visibility].every(value => value === null)) return null
+  const complete = samples.every(weather =>
+    [weather.cloudCover, weather.precipitationProbability, weather.visibility, weather.precipitation, weather.weatherCode].every(Number.isFinite))
+  return {
+    max_cloud_cover_pct: clouds,
+    max_precipitation_probability_pct: rain,
+    min_visibility_meters: visibility,
+    weather_unfavorable: complete ? samples.some(poorWeather) : null,
+  }
+}
+
 function assessSite(point, input, slots, now, sky, collectWeatherBlocked = false, filterMoon = true, compared) {
   const samples = new Map()
   function assess(at) {
@@ -154,11 +183,7 @@ function assessSite(point, input, slots, now, sky, collectWeatherBlocked = false
     ...(sky && { moonlit_or_short: slots.length - windows.length }) }
   const nightly = new Map()
   for (const slot of windows) {
-    const times = [slot.from, slot.at, slot.until]
-    if (sky) {
-      for (let hour = (Math.floor(slot.from / hourMs) + 1) * hourMs; hour < slot.until; hour += hourMs) times.push(hour)
-    }
-    const rows = times.map(assess)
+    const rows = slotSampleTimes(slot, sky).map(assess)
     // A slot straddling twilight is not counted as a fully dark observation slot.
     const status = (sky ? ['daylight', 'insufficient_data', 'poor_weather'] :
       ['daylight', 'poor_weather', 'insufficient_data']).find(key => rows.some(row => row.status === key)) ?? 'suitable'
@@ -172,7 +197,8 @@ function assessSite(point, input, slots, now, sky, collectWeatherBlocked = false
     if (status === 'poor_weather' && collectWeatherBlocked) weatherBlocked.push({ ...slot, current: rows[1], weatherBlocked: true })
     if (status !== 'suitable') continue
     const current = rows[1]
-    suitable.push({ ...slot, point, current, ...(sky && { sky }), maxCloud: Math.max(...rows.map(row => row.cloud)),
+    suitable.push({ ...slot, point, current, ...(sky && { sky, minVisibility: Math.min(...rows.map(row => row.visibility)) }),
+      maxCloud: Math.max(...rows.map(row => row.cloud)),
       maxRain: Math.max(...rows.map(row => row.rain)),
       moonBurden: Math.max(...rows.map(row => Math.max(0, Math.sin(row.moonAltitude * Math.PI / 180)) * row.moonIllumination)) })
   }
@@ -1046,7 +1072,8 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
           tonightReason(local, slots, today, search, ranked) }),
         plan: { place: chosen.destination ?? chosen.point, observe_at: formatTime(chosen.at), observing_night: chosen.night,
           window: { start_at: formatTime(chosen.from), end_at: formatTime(chosen.until) },
-          conditions: summarizedConditions(chosen),
+          conditions: { ...summarizedConditions(chosen), ...(useDarkSky && {
+            max_precipitation_probability_pct: chosen.maxRain, min_visibility_meters: chosen.minVisibility }) },
           ...(useDarkSky && { sky_quality: summarizedSkyQuality(chosen),
             forecast_coordinates: { lat: chosen.point.lat, lng: chosen.point.lng },
             forecast_coverage: coverage.byPlace[pointKey(chosen.point)] }),

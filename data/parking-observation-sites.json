@@ -7,6 +7,12 @@
       "lng": 126.4544826,
       "url": "https://www.openstreetmap.org/way/375163861"
     },
+    "access_contact": {
+      "kakao_place_id": "20512978",
+      "label": "제주관광정보센터 064-740-6000",
+      "url": "https://www.visitjeju.net/kr/tourInfo/inquiry?menuId=DOM_000001703002001001&tap=one",
+      "checked_date_kst": "2026-12-11"
+    },
     "site": {
       "same_site": true,
       "viewing_area": "간이매점 옆 공개 전망 공간",

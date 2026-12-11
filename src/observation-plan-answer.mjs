@@ -1,3 +1,7 @@
+import parkingSites from '../data/parking-observation-sites.json' with { type: 'json' }
+
+const accessContacts = new Map(parkingSites.flatMap(({ access_contact: contact }) =>
+  contact ? [[contact.kakao_place_id, contact]] : []))
 const timeOptions = { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true }
 const kst = new Intl.DateTimeFormat('ko-KR', timeOptions)
 const kstWithWeekday = new Intl.DateTimeFormat('ko-KR', { ...timeOptions, weekday: 'short' })
@@ -137,6 +141,15 @@ export function parkingHoldConclusion(search) {
   return search.incomplete ? '이번 탐색에서 방문 계획을 확정하지 못했어요.' : '확인한 조건에서 방문할 주차장을 찾지 못했어요.'
 }
 
+export function parkingHoldAction(search) {
+  if (search.forecast_days === 14) return null
+  const lot = search.matched_parking_outcomes?.find(item => item.reasons.includes('night_access_unverified') &&
+    accessContacts.has(item.kakao_place_id))
+  if (!lot) return null
+  const { label, url } = accessContacts.get(lot.kakao_place_id)
+  return { text: `${lot.name}의 야간 진입·출차 가능 여부를 확인해 보세요.`, label, url }
+}
+
 export function parkingHoldDetail(search) {
   const matched = search.matched_parking_outcomes
   if (!matched?.length || search.forecast_days === 14) return null
@@ -220,10 +233,14 @@ export function formatObservationPlan(result) {
         search ? describeSearch(search, recheck.forecast_coverage) : null].filter(Boolean).join('\n\n')
   }
   if (!plan) {
-    if (isParkingSearch(search)) return [
-      `**${parkingHoldConclusion(search)}**\n**보류 이유** ${result.reason}`,
-      parkingHoldDetail(search), parkingSearchSummary(search), originLine,
-    ].filter(Boolean).join('\n\n')
+    if (isParkingSearch(search)) {
+      const action = parkingHoldAction(search)
+      return [
+        `**${parkingHoldConclusion(search)}**\n**보류 이유** ${result.reason}`,
+        parkingHoldDetail(search), action && `${text(action.text)} [${text(action.label)}](${action.url})`,
+        parkingSearchSummary(search), originLine,
+      ].filter(Boolean).join('\n\n')
+    }
     return [result.reason, search ? describeSearch(search) : null,
       originLine].filter(Boolean).join('\n\n')
   }

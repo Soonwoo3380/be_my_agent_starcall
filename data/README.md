@@ -111,6 +111,19 @@ python tools/build-walk.py south-korea-261201.osm.pbf data/kr-walk-tiles
 
 2026-12-10 KST에 황매산 정상주차장의 카카오 주차장 장소 ID, 이름, 도로명 주소를 한국관광공사의 주차장 안내와 대조했습니다. 카카오 표시 핀은 OSM 주차장 폴리곤 밖에 있으며, 같은 핀에 대한 카카오 차량 경로의 실제 도착점은 폴리곤 안으로 확인됐습니다. 다시 조회할 때도 세 가지 등록 정보와 실제 차량 경로 도착점을 확인합니다. [카카오맵 등록](https://place.map.kakao.com/690862961) · [한국관광공사 주차장 안내](https://access.visitkorea.or.kr/opentour/detail.do?cotId=91c5c6c1-3fbd-48a8-ae6e-12c5d942b392)
 
+### 권역별 야간 이용 확인
+
+2026-12-11 KST에 카카오 로컬의 주차장 분류와 관광·운영 자료를 대조했습니다. 이번 조사에서 확인한 후보는 아래 조건의 근거를 더 확보할 때까지 보류합니다. 거린사슴전망대는 카카오 주차장 ID가 일치하고 야간 이용 근거가 부족한 경우에만 제주관광정보센터를 문의처로 표시합니다.
+
+| 지역·후보 | 확인한 자료 | 보류 사유 |
+|---|---|---|
+| 제주 거린사슴전망대 주차장 | [카카오맵 등록](https://place.map.kakao.com/20512978) · [제주관광공사 야간 관측 안내](https://www.visitjeju.net/kr/detail/view?contentsid=CNTS_200000000013886) · [제주관광정보센터](https://www.visitjeju.net/kr/tourInfo/inquiry?menuId=DOM_000001703002001001&tap=one) | 같은 부지의 전망 공간에서 야간 관측을 안내하지만 주차장 진입·출차 시간은 미확인입니다. |
+| 제주 1100고지휴게소 주차장 | [카카오맵 등록](https://place.map.kakao.com/20848368) · [제주관광공사 야간 관측 안내](https://www.visitjeju.net/kr/detail/view?contentsid=CNTS_200000000013886) | 주차장 위치와 일대 야간 관측 안내를 확인했습니다. 주차장 자체의 야간 운영과 출차는 미확인입니다. |
+| 강원 강릉 안반데기 주차장 | [카카오맵 등록](https://place.map.kakao.com/1240332452) · [강릉 바우길](https://www.baugil.org/html/course/17course.html) | 공개 동선은 주차장에서 별도 전망 지점으로 이어집니다. 주차장 안에서의 관측과 야간 출차는 미확인입니다. |
+| 강원 화천 조경철천문대 주차장 | [카카오맵 등록](https://place.map.kakao.com/1553937336) · [천문대 운영 조례](https://www.law.go.kr/LSW/ordinInfoP.do?ordinSeq=2083863) | 천문대 개관 시간만 공식 확인했습니다. 주차장 부지와 별도의 야간 주차·출차 운영 근거가 부족합니다. |
+| 강원 정선 타임캡슐공원 주차장 | [카카오맵 등록](https://place.map.kakao.com/20587937) · [정선군 관광](https://www.jeongseon.go.kr/tour/jeongseontour/attractions?contentSeq=44&mode=read) · [한국관광공사 야간 관측 소개](https://korean.visitkorea.or.kr/detail/rem_detail.do?cotid=234b24ca-0b99-4a12-b3bc-80b6a0e1c427) | 공원과 주차장 안내를 확인했습니다. 주차장 안의 관측 지점과 주차장 자체의 야간 운영·출차는 미확인입니다. |
+| 경기 가평 별빛정원 | [경기관광공사 방문 안내](https://ggtour.or.kr/travel-info/tourism-info/cb5e531b-7cdc-41f1-b064-76eac3f3874d) · [경기도 야간 관측 소개](https://gnews.gg.go.kr/news/news_detail.do?number=202510021105394613C049&page=1&s_code=C401) | 공개 자료에 공원 운영과 주차 공간이 나옵니다. 카카오 로컬의 주차장 분류에서 같은 장소를 확인하지 못했습니다. |
+
 전망 지점의 운영시간·출입 제한을 담은 `parking-viewpoint-hours.json`은 위와 동일한 전국 Geofabrik PBF와 복제 시각을 사용합니다. © OpenStreetMap contributors, [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)입니다. 복제 시각이 일치하는 자료에서만 운영 태그를 적용합니다. 함께 조회한 주차장과 전망 지점의 운영 근거는 각각 판정합니다.
 
 ```sh

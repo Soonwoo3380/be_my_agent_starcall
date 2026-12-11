@@ -9,9 +9,9 @@ import { createDemoServer, readRun } from '../demo/server.mjs'
 const location = { lat: 35.889, lng: 128.616 }
 const question = '오늘 별 볼 수 있는 곳 찾아줘'
 
-async function submitToServer(server, body) {
+async function submitToServer(server, body, url = '/api/run') {
   const request = Readable.from([Buffer.from(JSON.stringify(body))])
-  Object.assign(request, { url: '/api/run', method: 'POST', headers: { host: 'localhost:4173', 'content-type': 'application/json' } })
+  Object.assign(request, { url, method: 'POST', headers: { host: 'localhost:4173', 'content-type': 'application/json' } })
   const response = new EventEmitter()
   response.setHeader = () => {}
   response.writeHead = status => { response.status = status; return response }
@@ -24,7 +24,7 @@ async function submitToServer(server, body) {
 test('demo forwards only validated opt-in coordinates in the existing Agent payload', async () => {
   const inputs = []
   const server = createDemoServer({ apiKey: 'local-test-only', async fetchAgent(url, options) {
-    assert.equal(url, 'https://byeolbureum-8ac365.agent.be-myagent.ai/agent/v1/run')
+    assert.equal(url, 'https://byeolbureum-cbb8df.agent.be-myagent.ai/agent/v1/run')
     inputs.push(JSON.parse(options.body))
     return Response.json({ outputs: [{ outputs: [{ results: { message: { text: '로컬 고정 응답' } } }] }] })
   } })
@@ -97,6 +97,19 @@ test('parking registration attempts, matches and gaps carry the same meaning to 
   }]
   const matched = await renderToolReply('plan_stargazing', result)
   assert.match(matched.textContent, /합성 등록 주차장.*야간 진입·출차.*주차장 좌표 예보 검토 1곳/s)
+  assert.doesNotMatch(matched.textContent, /확인해 보세요|차량 길찾기/)
+  Object.assign(result.search.matched_parking_outcomes[0], {
+    kakao_place_id: '20512978', name: '거린사슴전망대주차장',
+  })
+  const withAction = await renderToolReply('plan_stargazing', result)
+  const contactUrl = 'https://www.visitjeju.net/kr/tourInfo/inquiry?menuId=DOM_000001703002001001&tap=one'
+  assert.match(withAction.textContent, /거린사슴전망대주차장의 야간 진입·출차 가능 여부를 확인해 보세요/)
+  assert.ok(withAction.children[0].children.some(el => el.href === contactUrl))
+  assert.ok(formatObservationPlan(result).includes(contactUrl))
+  assert.doesNotMatch(withAction.textContent, /차량 길찾기/)
+  result.search.matched_parking_outcomes[0].reasons = ['parking_weather_unfavorable']
+  const weatherHold = await renderToolReply('plan_stargazing', result)
+  assert.doesNotMatch(weatherHold.textContent, /제주관광정보센터|차량 길찾기/)
 })
 
 test('focused evaluation shows the tool answer without unrelated search details', async () => {
@@ -107,7 +120,56 @@ test('focused evaluation shows the tool answer without unrelated search details'
 
 })
 
-test('demo asks for location after the button, handles denial, and removes coordinates on clear', async () => {
+test('rechecking requests the original forecast coordinates and window, then reports changes, gaps and expiration', async () => {
+  const window = { start_at: '2026-12-12T23:30:00+09:00', end_at: '2026-12-13T00:30:00+09:00' }
+  const observeAt = '2026-12-13T00:00:00+09:00'
+  const forecastQueries = []
+  let now = Date.parse('2026-12-10T18:00:00+09:00')
+  const cloud = [15, 80, 20]
+  const demo = createDemoServer({ apiKey: '', clock: () => now, async forecastWeather(points, days) {
+    forecastQueries.push({ points, days })
+    return [{ weather: { value: { time: ['2026-12-12T23:00', '2026-12-13T00:00', '2026-12-13T01:00'],
+      cloud_cover: cloud, weather_code: [0, 3, 0], precipitation_probability: [5, 12, 8],
+      precipitation: [0, 0, 0], visibility: [25_000, 18_000, 22_000] } } }]
+  } })
+  const elements = new Map()
+  const get = selector => {
+    if (!elements.has(selector)) elements.set(selector, new Element())
+    return elements.get(selector)
+  }
+  const plan = { place: { name: '합성 주차장', lat: 35.9, lng: 128.7 }, forecast_coordinates: location,
+    observe_at: observeAt, window, conditions: { max_cloud_cover_pct: 12, max_precipitation_probability_pct: 5 },
+    forecast_recheck_recommended: true,
+    journey: { parking_only: true, departure_at: '2026-12-12T22:00:00+09:00', driving_seconds: 3600,
+      maps: { driving: 'https://map.kakao.com/directions' } } }
+  get('#prompt').value = question
+  const script = await readFile(new URL('../demo/app.js', import.meta.url), 'utf8')
+  runInNewContext(script, { document: { querySelector: get, createElement: () => new Element() },
+    fetch: async (url, options) => {
+      if (url === '/api/run') return Response.json({ observation: { status: 'observe_later', plan } })
+      const payload = JSON.parse(options.body)
+      assert.deepEqual(payload, { location, window, observe_at: observeAt })
+      const [status, reply] = await submitToServer(demo, payload, url)
+      return Response.json(reply, { status })
+    } })
+  await get('#observation-form').fire('submit')
+  const hero = get('#result').children[0]
+  assert.match(hero.textContent, /12월 12일.*오후 11:30.*12월 13일.*오전 12:30/s)
+  const button = hero.children.find(child => child.className === 'weather-recheck').children[0]
+  await button.fire('click')
+  assert.deepEqual(forecastQueries, [{ points: [location], days: 7 }])
+  assert.match(hero.textContent, /관측에 불리한 시간.*최대 구름량 약 12% → 약 80%.*최대 강수 확률 약 5% → 약 12%.*최소 시정 약 18km/)
+  assert.match(hero.textContent, /합성 주차장.*오후 10:00.*카카오 차량 길찾기/s)
+  cloud[2] = null
+  await button.fire('click')
+  assert.match(hero.textContent, /시간대 전체의 예보를 확보하지 못했어요.*최대 구름량 미확인.*최소 시정 약 18km/)
+  now = Date.parse(window.end_at)
+  await button.fire('click')
+  assert.match(hero.textContent, /안내한 관측 시간대가 지났어요/)
+  assert.equal(forecastQueries.length, 2)
+})
+
+test('demo gets current location only when the submitted wording asks for it', async () => {
   const script = await readFile(new URL('../demo/app.js', import.meta.url), 'utf8')
   const elements = new Map()
   const get = selector => {
@@ -115,35 +177,48 @@ test('demo asks for location after the button, handles denial, and removes coord
     return elements.get(selector)
   }
   const requests = []
-  let allow, deny
-  get('#prompt').value = '내가 쓴 질문'
+  const lookups = []
   runInNewContext(script, {
     document: { querySelector: get, createElement: () => new Element() },
-    navigator: { geolocation: { getCurrentPosition(success, failure) { allow = success; deny = failure } } },
+    navigator: { geolocation: { getCurrentPosition(allow, deny) { lookups.push({ allow, deny }) } } },
     fetch: async (_, options) => {
       requests.push(JSON.parse(options.body))
       return Response.json({ answer: '로컬 고정 응답' })
     },
   })
-  assert.equal(allow, undefined)
-  get('#locate').fire('click')
-  deny({ code: 1 })
-  assert.match(get('#location-status').textContent, /권한이 거부/)
-  assert.equal(get('#prompt').value, '내가 쓴 질문')
-  await get('#observation-form').fire('submit')
-  assert.deepEqual(requests.at(-1), { prompt: '내가 쓴 질문' })
+  const submit = () => get('#observation-form').fire('submit')
+  for (const prompt of ['내 위치에서 별 볼 곳 찾아줘', '오늘 현재 위치 근처에서 별 보고 싶어',
+    '지금 있는 곳에서 별 보러 갈래', '오늘 밤 여기서 별 볼 곳 찾아줘']) {
+    get('#prompt').value = prompt
+    assert.equal(lookups.length, 0)
+    const requestCount = requests.length
+    const pending = submit()
+    assert.equal(lookups.length, 1)
+    await submit()
+    assert.equal(lookups.length, 1)
+    assert.equal(requests.length, requestCount)
+    lookups.pop().allow({ coords: { latitude: location.lat, longitude: location.lng } })
+    await pending
+    assert.deepEqual(requests.at(-1), { prompt, location })
+  }
 
-  get('#prompt').value = ''
-  get('#locate').fire('click')
-  allow({ coords: { latitude: location.lat, longitude: location.lng } })
-  assert.match(get('#location-status').textContent, /현재 위치 사용 중/)
-  assert.equal(get('#prompt').value, question)
-  await get('#observation-form').fire('submit')
-  assert.deepEqual(requests.at(-1), { prompt: question, location })
+  get('#prompt').value = '내 위치에서 별 볼 곳 찾아줘'
+  const requestCount = requests.length
+  const denied = submit()
+  lookups.pop().deny({ code: 1 })
+  await denied
+  assert.match(get('#result').textContent, /위치 권한이 거부됐어요.*동네나 가까운 역을 직접 적어주세요/)
+  assert.equal(requests.length, requestCount)
+  assert.equal(get('#run').disabled, false)
+  assert.equal(get('#prompt').readOnly, false)
 
-  get('#clear-location').fire('click')
-  await get('#observation-form').fire('submit')
-  assert.deepEqual(requests.at(-1), { prompt: question })
+  for (const prompt of [question, '범물2동에서 출발해', '경북대에 있어. 여기서 별 볼 곳 찾아줘', '현재 위치는 경북대야',
+    '내 위치 말고 수서역에서 출발할래']) {
+    get('#prompt').value = prompt
+    await submit()
+    assert.deepEqual(requests.at(-1), { prompt })
+    assert.equal(lookups.length, 0)
+  }
 })
 
 test('a tool response renders the reason for the dark observing site before optional star targets', async () => {
@@ -214,8 +289,9 @@ test('the public parking record and forecast hold reach the demo with the date a
   function weather(points, forecastDays) {
     const time = Array.from({ length: forecastDays * 24 }, (_, i) =>
       new Date(Date.UTC(2026, 11, 9, i)).toISOString().slice(0, 16))
-    return points.map(() => ({ weather: { status: 'available', value: { time, cloud_cover: time.map(() => cloud),
-      weather_code: time.map(() => cloud > 50 ? 3 : 0), precipitation: time.map(() => 0),
+    const cloudCover = time.map(at => typeof cloud === 'function' ? cloud(at) : cloud)
+    return points.map(() => ({ weather: { status: 'available', value: { time, cloud_cover: cloudCover,
+      weather_code: cloudCover.map(value => value > 50 ? 3 : 0), precipitation: time.map(() => 0),
       precipitation_probability: time.map(() => 5), visibility: time.map(() => 25_000),
       temperature_2m: time.map(() => 4), apparent_temperature: time.map(at => at.endsWith('20:00') ? -1 : 1),
       wind_speed_10m: time.map(() => 24) } } }))
@@ -287,6 +363,9 @@ test('the public parking record and forecast hold reach the demo with the date a
     } })
   await get('#observation-form').fire('submit')
   const text = get('#result').textContent
+  const firstPanel = get('#result').children[0]
+  assert.match(firstPanel.textContent, /황매산 정상주차장.*12월 9일.*무렵 출발.*편도 약 16분.*카카오 차량 길찾기/s)
+  assert.ok(firstPanel.children.some(el => el.children?.some(link => link.href === structured.plan.journey.maps.driving)))
   const links = get('#result').children.flatMap(function nodes(el) {
     return [el, ...(el.children ?? []).flatMap(nodes)]
   })
@@ -315,4 +394,24 @@ test('the public parking record and forecast hold reach the demo with the date a
   assert.match(hold, /가장 늦은 시각.*이후 참고 예보/s)
   assert.match(get('#result').textContent, /지역 예보/)
   assert.doesNotMatch(get('#result').textContent, /차량 길찾기|옷차림|볼거리/)
+
+  cloud = at => {
+    if (/2026-12-10T0[45]:00/.test(at)) return 2
+    if (/2026-12-(09T23|10T00):00/.test(at)) return 24
+    return 90
+  }
+  const choices = []
+  for (const cutoff of ['2026-12-10T06:00:00+09:00', '2026-12-10T00:00:00+09:00']) {
+    currentReply = await client.callTool({ name: 'plan_stargazing', arguments: { ...argumentsForPlan,
+      observe_from: '2026-12-09T18:00:00+09:00', observe_until: cutoff } })
+    assert.equal(currentReply.structuredContent.status, 'observe_today')
+    choices.push(currentReply.structuredContent.plan)
+    await get('#observation-form').fire('submit')
+    assert.match(get('#result').children[0].textContent, /황매산 정상주차장.*출발.*편도 약 16분.*카카오 차량 길찾기/s)
+  }
+  assert.equal(choices[0].window.start_at, '2026-12-10T04:00:00+09:00')
+  assert.equal(choices[1].window.start_at, '2026-12-09T23:00:00+09:00')
+  assert.notEqual(choices[0].journey.departure_at, choices[1].journey.departure_at)
+  assert.match(get('#result').children[0].textContent, /12월 9일.*오후 11:00.*12월 10일.*오전 12:00/s)
+  t.diagnostic(`같은 고정 예보의 시간 제한 → ${choices.map(plan => `${plan.window.start_at} · 출발 ${plan.journey.departure_at}`).join(' → ')}`)
 })

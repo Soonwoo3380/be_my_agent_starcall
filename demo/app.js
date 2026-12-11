@@ -4,13 +4,6 @@ const run = document.querySelector('#run')
 const runLabel = document.querySelector('#run-label')
 const progress = document.querySelector('#progress')
 const result = document.querySelector('#result')
-const locate = document.querySelector('#locate')
-const clearLocation = document.querySelector('#clear-location')
-const locationStatus = document.querySelector('#location-status')
-
-let currentLocation
-let pendingLocation = false
-let locationRequest = 0
 
 const date = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'short' })
 const time = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit', hour12: true })
@@ -171,19 +164,87 @@ function renderDarkSky(sky) {
   return card
 }
 
-function renderJourney(journey, place) {
-  const card = infoCard(journey.reference_only && !journey.parking_only ? '가는 길 · 차량 기준 참고' : '가는 길')
-  const steps = element('ol', 'steps')
+function renderDeparture(journey, exitNote) {
+  const summary = element('div', 'departure-summary')
   const departure = dateTime(journey.departure_at)
-  const departureLabel = journey.parking_only && departure && (journey.departure_is_latest_safe_minute
+  const departureLabel = departure && (journey.departure_is_latest_safe_minute
     ? `${departure}까지` : journey.departure_user_specified === false ? `${departure} 무렵` : departure)
-  const driving = journey.parking_only ? journey.driving_display ?? approximateDrivingDuration(journey.driving_seconds)
-    : duration(journey.driving_seconds)
-  const route = [
-    ['출발', departureLabel || departure, null, null],
-    ['차량 이동', driving, '차량 길찾기', journey.maps?.driving],
-    ['주차', journey.parking?.name, '주차 위치', journey.maps?.parking],
-  ]
+  const driving = journey.driving_display ?? approximateDrivingDuration(journey.driving_seconds)
+  const trip = element('p', 'departure-line')
+  if (departureLabel) trip.append(element('strong', '', `${departureLabel} 출발`))
+  if (driving !== '자료 없음') trip.append(element('span', '', `편도 ${driving}`))
+  const directions = mapLink('카카오 차량 길찾기', journey.maps?.driving)
+  if (directions) directions.className += ' departure-link'
+  if (trip.children.length) summary.append(trip)
+  if (directions) summary.append(directions)
+  if (journey.traffic_basis === 'current_at_lookup' && driving !== '자료 없음') {
+    summary.append(element('p', 'fine-print', '차량 시간은 조회 시점 교통 기준 추정치예요.'))
+  }
+  if (exitNote) summary.append(element('p', 'fine-print', exitNote))
+  return summary
+}
+
+function renderWeatherRecheck(plan) {
+  const { forecast_coordinates: location, window, observe_at, conditions } = plan
+  const section = element('div', 'weather-recheck')
+  const button = element('button', 'weather-recheck-button', '이 장소·시간 예보 다시 확인')
+  button.type = 'button'
+  const status = element('p', 'fine-print')
+  status.setAttribute('role', 'status')
+  section.append(button, status)
+  button.addEventListener('click', async () => {
+    if (button.disabled) return
+    button.disabled = true
+    status.textContent = '같은 주차장과 관측 시간대의 예보를 확인하고 있어요.'
+    try {
+      const response = await fetch('/api/recheck-weather', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ location, window, observe_at }) })
+      const data = await response.json()
+      if (!response.ok) {
+        status.textContent = data.error || '예보를 확인하지 못했어요.'
+        return
+      }
+      if (data.status === 'expired') {
+        status.textContent = '안내한 관측 시간대가 지났어요. 새 관측 계획을 검색해 주세요.'
+        return
+      }
+      if (data.status !== 'checked') {
+        status.textContent = '해당 관측 시간대 전체의 예보를 확보하지 못했어요.'
+        return
+      }
+      const { weather } = data
+      const percent = value => `${Math.round(value)}%`
+      const measures = [
+        ['최대 구름량', 'max_cloud_cover_pct', percent],
+        ['최대 강수 확률', 'max_precipitation_probability_pct', percent],
+        ['최소 시정', 'min_visibility_meters', value => `${number.format(value / 1000)}km`],
+      ].map(([label, key, format]) => {
+        if (!Number.isFinite(weather[key])) return `${label} 미확인`
+        const current = format(weather[key])
+        const previous = Number.isFinite(conditions?.[key]) ? format(conditions[key]) : current
+        return `${label} ${previous === current ? `약 ${current}` : `약 ${previous} → 약 ${current}`}`
+      })
+      const decision = weather.weather_unfavorable === null ? '시간대 전체의 예보를 확보하지 못했어요.'
+        : weather.weather_unfavorable ? '갱신한 예보에서 관측에 불리한 시간이 확인됐어요.'
+          : '해당 구간의 구름·강수·시정이 관측 기상 기준을 충족해요.'
+      status.textContent = `${decision} ${measures.join(' · ')}. 이번 확인 범위는 예보예요.`
+    } catch {
+      status.textContent = '예보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.'
+    } finally {
+      button.disabled = false
+    }
+  })
+  return section
+}
+
+function renderJourney(journey, place) {
+  const card = infoCard(journey.parking_only ? '주차와 출차' : journey.reference_only ? '가는 길 · 차량 기준 참고' : '가는 길')
+  const steps = element('ol', 'steps')
+  const route = []
+  if (!journey.parking_only) route.push(
+    ['출발', dateTime(journey.departure_at), null, null],
+    ['차량 이동', duration(journey.driving_seconds), '차량 길찾기', journey.maps?.driving])
+  route.push(['주차', journey.parking?.name, '주차 위치', journey.maps?.parking])
   if (journey.parking_only && journey.viewing_area) route.push(['별 볼 자리', journey.viewing_area, null, null])
   if (journey.parking_only) route.push(
     ['관측 종료·출차 예상', dateTime(journey.parking_exit_at), '귀가 차량 길찾기', journey.maps?.return_driving])
@@ -206,7 +267,9 @@ function renderJourney(journey, place) {
   }
   card.append(steps)
   if (journey.parking_return_at) card.append(element('p', 'fine-print', '복귀 예상에는 출차 대기 시간이 포함되지 않아요.'))
-  if (journey.traffic_basis === 'current_at_lookup') card.append(element('p', 'fine-print', '차량 시간은 조회 시점 교통 기준 추정치예요.'))
+  if (!journey.parking_only && journey.traffic_basis === 'current_at_lookup') {
+    card.append(element('p', 'fine-print', '차량 시간은 조회 시점 교통 기준 추정치예요.'))
+  }
   if (journey.night_access_basis === 'map_24_7_parking_and_walk') {
     card.append(element('p', 'fine-print', '지도에서 주차장과 보행로의 24시간 개방 근거를 확인했어요.'))
   }
@@ -297,6 +360,9 @@ function showObservation({ observation, answer }) {
     const message = observation.hold_conclusion && reason ? `보류 이유 · ${reason}` : reason
     const notice = showMessage(heading, message || (!parkingSearch && answer) || '관측 계획을 확인하지 못했어요.', status === 'no_plan' ? 'hold' : '')
     if (observation.hold_detail) notice.append(element('p', 'answer-text', observation.hold_detail))
+    const action = observation.hold_action
+    const contact = action && mapLink(action.label, action.url)
+    if (contact) notice.append(element('p', 'fine-print', action.text), contact)
     if (parkingDisplay) {
       notice.append(element('h3', '', '확인 범위'), element('p', 'fine-print', parkingDisplay.summary))
     }
@@ -311,7 +377,8 @@ function showObservation({ observation, answer }) {
     : '다음 관측 기회'))
   const time = plan.journey?.parking_only && plan.window
     ? windowLabel(plan.window.start_at, plan.window.end_at) : dateTime(plan.observe_at)
-  if (parkingOnly) hero.append(element('h2', 'place', plan.place.name), element('p', 'observe-at', time))
+  if (parkingOnly) hero.append(element('h2', 'place', plan.place.name), element('p', 'observe-at', time),
+    renderDeparture(plan.journey, plan.exit_timing_note))
   else hero.append(element('h2', 'observe-at', time), element('p', 'place', plan.place.name))
   if (tonightReason) hero.append(element('p', 'reason', tonightReason))
   if (!plan.journey) hero.append(element('p', 'stay', '이 위치에서 관측 · 차량 이동 없음'))
@@ -327,7 +394,10 @@ function showObservation({ observation, answer }) {
       : '확인한 후보 중 차량과 주차 후 도보를 합친 편도 시간이 가장 짧아요.'))
     if (plan.nearby_reason && !parkingOnly) hero.append(element('p', 'reason', plan.nearby_reason))
   }
-  if (plan.forecast_recheck_recommended) hero.append(element('p', 'reason', '먼 날짜의 예보예요. 출발 전에 구름과 강수 조건을 다시 확인해 주세요.'))
+  if (plan.forecast_recheck_recommended) {
+    hero.append(element('p', 'reason', '먼 날짜의 예보예요. 출발 전에 구름과 강수 조건을 다시 확인해 주세요.'))
+    if (parkingOnly && plan.forecast_coordinates && plan.window) hero.append(renderWeatherRecheck(plan))
+  }
   const cards = element('div', 'conditions-grid')
   if (plan.sky_quality) cards.append(renderDarkSky(plan.sky_quality))
   if (plan.conditions) cards.append(renderWeather(plan.conditions, plan.window))
@@ -337,7 +407,6 @@ function showObservation({ observation, answer }) {
   if (parkingOnly) {
     const route = renderJourney(plan.journey, plan.place)
     if (plan.short_window_note) route.append(element('p', 'reason', plan.short_window_note))
-    if (plan.exit_timing_note) route.append(element('p', 'reason', plan.exit_timing_note))
     result.append(route)
     if (plan.attire?.summary) {
       const attire = infoCard('옷차림')
@@ -372,62 +441,58 @@ function showObservation({ observation, answer }) {
   if (search) result.append(renderSearch(search, false, plan.forecast_coverage, parkingDisplay))
 }
 
-function finishLocation(location, message) {
-  currentLocation = location
-  pendingLocation = false
-  locate.disabled = false
-  clearLocation.hidden = !location
-  locationStatus.textContent = message
+function wantsCurrentLocation(question) {
+  const currentLocation = /(?:내\s*위치|현재\s*위치|(?:내가\s*(?:지금\s*)?|지금\s*)있는\s*(?:곳|자리|동네|데))(?!\s*(?:는|은|말고|대신|없이))/u
+  const fromHere = /^(?:(?:오늘(?:\s*밤)?|지금)\s*)?여기(?:서|에서|부터|\s*(?:근처|주변))/u
+  return currentLocation.test(question) || fromHere.test(question)
 }
 
-locate.addEventListener('click', () => {
-  const geolocation = navigator.geolocation
-  if (!geolocation) {
-    finishLocation(undefined, '이 환경에서 위치를 가져올 수 없어요. 동네나 가까운 역을 직접 적어주세요.')
-    return
-  }
-  const request = ++locationRequest
-  pendingLocation = true
-  locate.disabled = true
-  clearLocation.hidden = false
-  locationStatus.textContent = '현재 위치 확인 중'
-  geolocation.getCurrentPosition(({ coords }) => {
-    if (request !== locationRequest) return
-    finishLocation({ lat: coords.latitude, lng: coords.longitude }, '현재 위치 사용 중')
-    if (!prompt.value.trim()) prompt.value = '오늘 별 볼 수 있는 곳 찾아줘'
-  }, error => {
-    if (request !== locationRequest) return
-    const message = error.code === 1 ? '위치 권한이 거부됐어요.' : error.code === 3 ? '위치 확인 시간이 지났어요.' : '위치를 가져오지 못했어요.'
-    finishLocation(undefined, `${message} 동네나 가까운 역을 직접 적어주세요.`)
-  }, { timeout: 10_000, maximumAge: 0 })
-})
-
-clearLocation.addEventListener('click', () => {
-  locationRequest++
-  finishLocation(undefined, '현재 위치 사용을 해제했어요.')
-})
+function getCurrentLocation() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error('이 환경에서 위치를 가져올 수 없어요.'))
+      return
+    }
+    navigator.geolocation.getCurrentPosition(({ coords }) => {
+      resolve({ lat: coords.latitude, lng: coords.longitude })
+    }, error => {
+      let message = '위치를 가져오지 못했어요.'
+      if (error.code === 1) message = '위치 권한이 거부됐어요.'
+      if (error.code === 3) message = '위치 확인 시간이 지났어요.'
+      reject(new Error(message))
+    }, { timeout: 10_000, maximumAge: 0 })
+  })
+}
 
 form.addEventListener('submit', async event => {
   event.preventDefault()
   const question = prompt.value.trim()
   if (run.disabled) return
-  if (pendingLocation) {
-    progress.textContent = '현재 위치를 확인하고 있어요.'
-    return
-  }
   if (!question) {
     progress.textContent = '질문을 입력해주세요.'
     return
   }
   run.disabled = true
   prompt.readOnly = true
-  runLabel.textContent = '관측 계획 찾는 중'
-  progress.textContent = '예보와 관측 조건을 확인하고 있어요.'
   result.setAttribute('aria-busy', 'true')
-  showMessage('관측 조건 확인 중', '별부름이 보낸 답변을 기다리고 있어요.', 'waiting')
   try {
+    let location
+    if (wantsCurrentLocation(question)) {
+      runLabel.textContent = '현재 위치 확인 중'
+      progress.textContent = '브라우저가 위치 권한을 요청하면 허용 여부를 선택해 주세요.'
+      showMessage('현재 위치 확인 중', '위치를 확인하면 관측 계획을 찾아요.', 'waiting')
+      try {
+        location = await getCurrentLocation()
+      } catch (error) {
+        showMessage('현재 위치를 확인하지 못했어요', `${error.message} 동네나 가까운 역을 직접 적어주세요.`, 'hold')
+        return
+      }
+    }
+    runLabel.textContent = '관측 계획 찾는 중'
+    progress.textContent = '예보와 관측 조건을 확인하고 있어요.'
+    showMessage('관측 조건 확인 중', '별부름이 보낸 답변을 기다리고 있어요.', 'waiting')
     const response = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: question, location: currentLocation }) })
+      body: JSON.stringify({ prompt: question, location }) })
     const data = await response.json()
     if (response.ok) showObservation(data)
     else showMessage('실행하지 못했어요', data.error || '잠시 후 다시 실행해주세요.', 'hold')

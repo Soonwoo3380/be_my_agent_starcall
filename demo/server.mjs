@@ -1,9 +1,12 @@
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
-import { parkingHoldConclusion, parkingHoldDetail, parkingSearchDisplay } from '../src/observation-plan-answer.mjs'
+import { parkingHoldAction, parkingHoldConclusion, parkingHoldDetail, parkingSearchDisplay } from '../src/observation-plan-answer.mjs'
+import { extendedForecastDays, forecastLimitKst } from '../src/observation-horizon.mjs'
+import { parkingForecastSummary } from '../src/plan-observation.mjs'
+import { createProviders, hourMs } from '../src/providers.mjs'
 
-const endpoint = 'https://byeolbureum-8ac365.agent.be-myagent.ai/agent/v1/run'
+const endpoint = 'https://byeolbureum-cbb8df.agent.be-myagent.ai/agent/v1/run'
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
@@ -32,6 +35,7 @@ export function readRun(body) {
     ...(parkingSearch && { parking_display: parkingSearchDisplay(search) }),
     ...(parkingSearch && status === 'no_plan' && !recheck && {
       hold_conclusion: parkingHoldConclusion(search), hold_detail: parkingHoldDetail(search),
+      hold_action: parkingHoldAction(search),
     }),
   } }
 }
@@ -41,7 +45,7 @@ function json(response, status, value) {
   response.end(JSON.stringify(value))
 }
 
-async function readPrompt(request) {
+async function readBody(request) {
   let bytes = 0
   const chunks = []
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
@@ -49,16 +53,59 @@ async function readPrompt(request) {
     if (bytes > 12_000) throw new Error('Request too large')
     chunks.push(chunk)
   }
-  const { prompt, location } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+function isLocation(location) {
+  return Number.isFinite(location?.lat) && Number.isFinite(location?.lng) &&
+    Math.abs(location.lat) <= 90 && Math.abs(location.lng) <= 180
+}
+
+function readPrompt({ prompt, location }) {
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2_000) throw new Error('Invalid prompt')
   if (location === undefined) return prompt.trim()
-  if (!Number.isFinite(location?.lat) || !Number.isFinite(location?.lng) ||
-    Math.abs(location.lat) > 90 || Math.abs(location.lng) > 180) throw new TypeError('Invalid location')
+  if (!isLocation(location)) throw new TypeError('Invalid location')
   const coordinates = JSON.stringify({ lat: location.lat, lng: location.lng, label: '현재 위치' })
   return `[시연 페이지 위치 정보]\n${coordinates}\n\n[사용자 질문]\n${prompt.trim()}`
 }
 
-export function createDemoServer({ apiKey = process.env.AGENTBUILDER_API_KEY, fetchAgent = fetch } = {}) {
+function readRecheck({ location, window, observe_at: observeAt }) {
+  const instant = value => typeof value === 'string' && /(?:Z|\+09:00)$/.test(value) ? Date.parse(value) : NaN
+  const from = instant(window?.start_at), until = instant(window?.end_at), at = instant(observeAt)
+  if (!isLocation(location) || ![from, until, at].every(Number.isFinite) ||
+    at < from || at > until || until - from > 24 * hourMs) return null
+  return { point: { lat: location.lat, lng: location.lng }, from, until, at }
+}
+
+async function refreshWeather(request, response, forecastWeather, clock) {
+  let selected
+  try {
+    selected = readRecheck(await readBody(request))
+  } catch {
+    return json(response, 400, { error: '다시 확인할 주차장과 관측 시간대를 읽지 못했어요.' })
+  }
+  if (!selected) return json(response, 400, { error: '다시 확인할 주차장과 관측 시간대를 읽지 못했어요.' })
+  const { point, from, until, at } = selected
+  const now = clock()
+  if (until <= now) return json(response, 200, { status: 'expired' })
+  if (until > forecastLimitKst(now, extendedForecastDays)) return json(response, 200, { status: 'unavailable' })
+
+  const closed = new AbortController()
+  response.once('close', () => closed.abort())
+  try {
+    const signal = AbortSignal.any([closed.signal, AbortSignal.timeout(12_000)])
+    const [row] = await forecastWeather([point], extendedForecastDays, signal)
+    if (closed.signal.aborted) return
+    if (until <= clock()) return json(response, 200, { status: 'expired' })
+    const weather = parkingForecastSummary(row, from, until, at)
+    return json(response, 200, weather ? { status: 'checked', weather } : { status: 'unavailable' })
+  } catch {
+    if (!closed.signal.aborted) return json(response, 502, { error: '예보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.' })
+  }
+}
+
+export function createDemoServer({ apiKey = process.env.AGENTBUILDER_API_KEY, fetchAgent = fetch,
+  forecastWeather = createProviders().parkingRegionForecasts, clock = Date.now } = {}) {
   const key = apiKey?.trim()
   return createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store')
@@ -79,7 +126,7 @@ export function createDemoServer({ apiKey = process.env.AGENTBUILDER_API_KEY, fe
       }
       return
     }
-    if (request.url !== '/api/run' || request.method !== 'POST') {
+    if (request.method !== 'POST' || (request.url !== '/api/run' && request.url !== '/api/recheck-weather')) {
       return json(response, 404, { error: '요청한 주소를 찾지 못했어요.' })
     }
     if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}`) {
@@ -88,9 +135,10 @@ export function createDemoServer({ apiKey = process.env.AGENTBUILDER_API_KEY, fe
     if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
       return json(response, 415, { error: '요청 형식이 올바르지 않아요.' })
     }
+    if (request.url === '/api/recheck-weather') return refreshWeather(request, response, forecastWeather, clock)
     let prompt
     try {
-      prompt = await readPrompt(request)
+      prompt = readPrompt(await readBody(request))
     } catch (error) {
       return json(response, 400, { error: error instanceof TypeError && error.message === 'Invalid location'
         ? '위치를 확인하지 못했어요. 위치를 다시 가져오거나 출발지를 직접 입력해주세요.'

@@ -24,7 +24,7 @@ async function submitToServer(server, body, url = '/api/run') {
 test('demo forwards only validated opt-in coordinates in the existing Agent payload', async () => {
   const inputs = []
   const server = createDemoServer({ apiKey: 'local-test-only', async fetchAgent(url, options) {
-    assert.equal(url, 'https://byeolbureum-cbb8df.agent.be-myagent.ai/agent/v1/run')
+    assert.match(url, /^https:\/\/byeolbureum-[\w-]+\.agent\.be-myagent\.ai\/agent\/v1\/run$/)
     inputs.push(JSON.parse(options.body))
     return Response.json({ outputs: [{ outputs: [{ results: { message: { text: '로컬 고정 응답' } } }] }] })
   } })
@@ -52,22 +52,96 @@ class Element {
   fire(event) { return this.listeners.get(event)({ preventDefault() {} }) }
 }
 
-async function renderToolReply(name, structured) {
+async function renderDemoReply(agent) {
   const script = await readFile(new URL('../demo/app.js', import.meta.url), 'utf8')
   const elements = new Map()
   const get = selector => {
     if (!elements.has(selector)) elements.set(selector, new Element())
     return elements.get(selector)
   }
-  const agent = { outputs: [{ outputs: [{ results: { message: { text: '모델이 재서술한 답변', data: {
-    content_blocks: [{ contents: [{ name, output: { structured_content: structured } }] }],
-  } } } }] }] }
   get('#prompt').value = question
   runInNewContext(script, { document: { querySelector: get, createElement: () => new Element() },
     fetch: async () => Response.json(readRun(agent)) })
   await get('#observation-form').fire('submit')
   return get('#result')
 }
+
+const agentReply = message => ({ outputs: [{ outputs: [{ results: { message } }] }] })
+
+function renderToolReply(name, structured) {
+  return renderDemoReply(agentReply({ text: '모델이 재서술한 답변', data: {
+    content_blocks: [{ contents: [{ name, output: { structured_content: structured } }] }],
+  } }))
+}
+
+test('a text-only Agent response displays short links with the original destinations', async () => {
+  const driving = 'https://map.kakao.com/link/by/car/출발지,35.1,128.1/황매산,35.48,127.98'
+  const parking = 'https://place.map.kakao.com/690862961'
+  const source = 'https://www.gne.go.kr/magazine/user/bbs/BD_selectBbs.do?q_bbsDocNo=2559308&q_bbsSn=1392'
+  const markup = [
+    '**황매산 정상주차장**',
+    `- [차량 길찾기](${driving})`,
+    `- [카카오맵 주차장]([${parking}](${parking}))`,
+    String.raw`- \[야간 이용 근거\]\(${source.replace('&', '\\&')}\)`,
+    '- [위험한 링크](javascript:alert(1))',
+    '<script>alert(1)</script>',
+  ].join('\n')
+  const demo = await renderDemoReply(agentReply({ text: markup }))
+  const body = demo.children[0].children[1]
+  const links = body.children.filter(child => child.href)
+  assert.deepEqual(links.map(link => [link.textContent, link.href, link.target, link.rel]), [
+    ['차량 길찾기 ↗', driving, '_blank', 'noopener noreferrer'],
+    ['카카오맵 주차장 ↗', parking, '_blank', 'noopener noreferrer'],
+    ['야간 이용 근거 ↗', source, '_blank', 'noopener noreferrer'],
+  ])
+  assert.match(body.textContent, /황매산 정상주차장\s*\n.*<script>alert\(1\)<\/script>/s)
+  assert.doesNotMatch(body.textContent, /https:|\*\*황매산/)
+})
+
+test('a recommendation in the outer response blocks still renders as a card', async () => {
+  const plan = { status: 'observe_today', plan: { place: { name: '황매산 정상주차장' },
+    observe_at: '2026-12-12T23:30:00+09:00',
+    journey: { parking_only: true, maps: { driving: 'https://map.kakao.com/directions' } },
+  }, search: { parking_only: true, incomplete: true, round_trip_qualified_places: 1 } }
+  const agent = agentReply({ data: { text: '텍스트 응답', content_blocks: [{ contents: [{ type: 'text' }] }] },
+    content_blocks: [{ contents: [{ name: 'plan_stargazing', output: { structured_content: plan } }] }],
+  })
+  assert.equal(readRun(agent).observation.plan, plan.plan)
+  const demo = await renderDemoReply(agent)
+  assert.match(demo.children[0].textContent, /황매산 정상주차장.*카카오 차량 길찾기/s)
+  assert.match(demo.children[0].textContent, /확인한 주차장은 이 한 곳.*더 가까운 곳이 있는지는 확인하지 못했어요/)
+  assert.doesNotMatch(demo.children[0].textContent, /텍스트 응답|별부름 답변|차량 이동이 가장 짧아요/)
+})
+
+test('a remote parking alternative shows its driving time and the origin-area coverage', async () => {
+  const result = { status: 'observe_today', plan: { place: { name: '합성 원거리 주차장' },
+    observe_at: '2026-12-12T23:30:00+09:00', remote_alternative: true,
+    journey: { parking_only: true, driving_seconds: 14_100, driving_display: '약 3시간 55분',
+      maps: { driving: 'https://map.kakao.com/directions' } },
+  }, search: { parking_only: true, round_trip_qualified_places: 1,
+    discovery_scope: { origin_area: { gaps: ['naked_eye_evidence_missing'] } } } }
+  const demo = await renderToolReply('plan_stargazing', result)
+  assert.match(demo.children[0].textContent, /출발 권역 밖 대안.*합성 원거리 주차장.*약 3시간 55분/s)
+  assert.match(demo.children[0].textContent, /출발 권역에서 방문 계획을 확정하지 못했어요.*일부 후보는.*검증하지 못했어요/)
+  assert.doesNotMatch(demo.children[0].textContent, /차량 이동이 가장 짧아요/)
+
+  result.status = 'observe_later'
+  result.plan.remote_alternative = false
+  result.plan.place.name = '합성 가까운 주차장'
+  result.plan.journey.driving_display = '약 25분'
+  result.plan.today_trip_comparison = { place: { name: '합성 원거리 주차장' }, driving_display: '약 3시간 55분',
+    saved_driving_display: '약 3시간 30분' }
+  const later = await renderToolReply('plan_stargazing', result)
+  assert.match(later.children[0].textContent, /합성 가까운 주차장.*약 25분.*오늘 합성 원거리 주차장.*편도 약 3시간 30분 줄어요/s)
+})
+
+test('an ambiguous origin shows the station choices and asks a single question', async () => {
+  const result = { status: 'location_unresolved', reason: '출발지를 하나로 확인하지 못했습니다.',
+    alternatives: [{ name: '가상역 1호선', address: '가상시 첫길 1' }, { name: '가상역 2호선', address: '가상시 다른길 2' }] }
+  const demo = await renderToolReply('plan_stargazing', result)
+  assert.match(demo.children[0].textContent, /어느 지점에서 출발하시나요\?.*가상역 1호선.*가상역 2호선/s)
+  assert.equal(demo.children[0].textContent.split('?').length - 1, 1)
+})
 
 test('parking registration attempts, matches and gaps carry the same meaning to the tool and demo', async () => {
   const { formatObservationPlan } = await import('../src/observation-plan-answer.mjs')

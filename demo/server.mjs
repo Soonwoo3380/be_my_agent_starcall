@@ -1,26 +1,34 @@
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
-import { parkingHoldAction, parkingHoldConclusion, parkingHoldDetail, parkingSearchDisplay } from '../src/observation-plan-answer.mjs'
+import { formatObservationPlan, parkingHoldAction, parkingHoldConclusion, parkingHoldDetail, parkingPlanCoverage, parkingSearchDisplay,
+  parkingTripComparison } from '../src/observation-plan-answer.mjs'
 import { extendedForecastDays, forecastLimitKst } from '../src/observation-horizon.mjs'
 import { parkingForecastSummary } from '../src/plan-observation.mjs'
 import { createProviders, hourMs } from '../src/providers.mjs'
 
-const endpoint = 'https://byeolbureum-cbb8df.agent.be-myagent.ai/agent/v1/run'
+const endpoint = 'https://byeolbureum-1c5d40.agent.be-myagent.ai/agent/v1/run'
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
 ])
 
+function structuredToolResult(tool) {
+  if (tool?.output?.is_error || tool?.output?.isError) return null
+  const result = tool?.output?.structured_content ?? tool?.output?.structuredContent
+  return result && typeof result === 'object' && !Array.isArray(result) ? result : null
+}
+
 export function readRun(body) {
   if (body?.guardrail?.blocked) return { answer: '운영 Agent가 이 요청의 처리를 제한했어요.' }
   const message = body?.outputs?.[0]?.outputs?.[0]?.results?.message
   const answer = message?.data?.text || message?.text
-  const blocks = message?.data?.content_blocks ?? message?.content_blocks ?? []
+  const blocks = [...(message?.content_blocks ?? []), ...(message?.data?.content_blocks ?? [])]
   const tool = blocks.flatMap(block => block.contents ?? [])
-    .findLast(entry => !entry.error && ['plan_stargazing', 'evaluate_location'].includes(entry.name))
-  const result = tool?.output?.structured_content ?? tool?.output?.structuredContent
+    .findLast(entry => !entry.error && ['plan_stargazing', 'evaluate_location'].includes(entry.name) &&
+      structuredToolResult(entry))
+  const result = structuredToolResult(tool)
   if (tool?.name === 'evaluate_location' && typeof result?.answer === 'string' && result.answer.trim()) {
     return { answer: result.answer, observation: null }
   }
@@ -29,10 +37,13 @@ export function readRun(body) {
     throw new Error('Agent response did not contain an answer')
   }
   if (!observation) return { answer, observation: null }
-  const { status, reason, tonight_reason, plan, search, recheck } = observation
+  const { status, tonight_reason, plan, search, recheck } = observation
+  const reason = status === 'location_unresolved' ? formatObservationPlan(observation) : observation.reason
   const parkingSearch = search?.parking_only || search?.viewing_goal === 'naked_eye_sky'
   return { answer, observation: { status, reason, tonight_reason, plan, search, recheck,
     ...(parkingSearch && { parking_display: parkingSearchDisplay(search) }),
+    ...(plan?.journey?.parking_only && { parking_plan_coverage: parkingPlanCoverage(search, status, plan),
+      parking_trip_comparison: parkingTripComparison(plan) }),
     ...(parkingSearch && status === 'no_plan' && !recheck && {
       hold_conclusion: parkingHoldConclusion(search), hold_detail: parkingHoldDetail(search),
       hold_action: parkingHoldAction(search),

@@ -12,7 +12,7 @@ import { observingNaturalSpots } from '../core/observing-natural-spots.ts'
 import publishedNightRoutes from '../data/published-night-routes.json' with { type: 'json' }
 import nakedEyeSites from '../data/naked-eye-sites.json' with { type: 'json' }
 import parkingObservationSites from '../data/parking-observation-sites.json' with { type: 'json' }
-import { createParkingRegions, createParkingRoadAreas, indexParkingSnapshot, parkingRegionId, sameSiteView } from './parking-regions.mjs'
+import { createParkingRegions, createParkingRoadAreas, indexParkingSnapshot, originParkingRegionIds, parkingRegionId, sameSiteView } from './parking-regions.mjs'
 import { attireWeatherFields, baseForecastDays, extendedForecastDays, recheckForecastDays, weatherFields } from './observation-horizon.mjs'
 
 export { weatherFields }
@@ -62,7 +62,7 @@ async function forecast(points, provider, fields, signal, forecastDays, optional
 
 const norm = value => value.normalize('NFKC').toLowerCase().replace(/[\s()·.,-]/g, '')
 const genericParkingNames = new Set(['주차장', '지도등록주차장', '공영주차장', '공용주차장', '무료주차장', '유료주차장'])
-const regionalRailSuffix = /^(?:경부선|호남선|경전선|전라선|장항선|중앙선|태백선|영동선|동해선|경춘선|충북선|경북선|경의선|서해선)$/
+const regionalRailSuffix = /^(?:고속철도|공항철도|경부선|호남선|경전선|전라선|장항선|중앙선|태백선|영동선|동해선|경춘선|충북선|경북선|경의선|서해선|(?:서울|부산|대구|인천|광주|대전)?\d+호선)$/
 const regions = new Map(Object.entries({
   서울: '서울특별시', 부산: '부산광역시', 대구: '대구광역시', 인천: '인천광역시',
   광주: '광주광역시', 대전: '대전광역시', 울산: '울산광역시', 세종: '세종특별자치시',
@@ -73,6 +73,7 @@ const sameAddress = (address, query) => {
   const full = shortAddress(address), requested = shortAddress(query)
   return norm(full) === norm(requested) || full.endsWith(' ' + requested)
 }
+const stationRoad = result => /^(.+\s\S+(?:로|길))\s+\d+(?:-\d+)?$/.exec(shortAddress(result.address))?.[1]
 const namedSites = [
   ...observingFacilities.map(p => ({ name: p.name, lat: p.lat, lng: p.lng, address: p.address, url: p.url })),
   ...observingNaturalSpots.map(p => ({ name: p.name, lat: p.observation.lat, lng: p.observation.lng,
@@ -107,19 +108,27 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
     const exact = candidates.filter(p => p.kind === 'address'
       ? sameAddress(p.name, query) || sameAddress(p.address, query) : norm(p.name) === q)
     const highSpeed = candidates.filter(p => key.endsWith('역') && norm(p.name) === key + '고속철도')
-    const railway = candidates.filter(p => key.endsWith('역') && norm(p.name).startsWith(key) &&
-      regionalRailSuffix.test(norm(p.name).slice(key.length)))
+    const [firstWord, ...rest] = shortAddress(query).split(/\s+/)
+    const qualifier = rest.length && regions.has(firstWord) ? firstWord : null
+    const station = qualifier ? norm(rest.join(' ')) : q
+    const railway = candidates.filter(p => station.endsWith('역') && p.kind === 'keyword' &&
+      (!qualifier || shortAddress(p.address).startsWith(qualifier + ' ')) && norm(p.name).startsWith(station) &&
+      (norm(p.name) === station || regionalRailSuffix.test(norm(p.name).slice(station.length))))
+    const stationApproach = stationRoad(railway[0] ?? { address: '' })
+    const sharedStation = railway.length < 2 || stationApproach && railway.every(p =>
+      stationRoad(p) === stationApproach && haversineMeters(p, railway[0]) <= 300)
     const matches = exact.length ? exact : highSpeed.length ? highSpeed :
-      railway.length ? railway : candidates.length === 1 && norm(candidates[0].name).includes(q) ? candidates : []
+      railway.length && sharedStation ? railway : candidates.length === 1 && norm(candidates[0].name).includes(q) ? candidates : []
     if (!matches.length || matches.some(p => haversineMeters(p, matches[0]) > 1000)) {
       return { unresolved: true, query: location, reason: !matches.length && failure ? failure :
         candidates.length > 0 ? 'ambiguous-location' : 'location-not-found',
-      alternatives: candidates.slice(0, 4).map(({ name, address }) => ({ name, address })) }
+        alternatives: (railway.length ? railway : candidates).slice(0, 4).map(({ name, address }) => ({ name, address })) }
     }
     const { name, lat, lng, address, source: provider } = matches[0]
     return { lat, lng, name: region ? `${region} (${isDaegu ? '동인청사' : name} 대표 좌표)` : name, address,
       source: { provider, data_type: 'geocoded_coordinate', url: kakaoLocalUrl, retrieved_at: new Date(clock()).toISOString(),
         representative_region: region ?? null,
+        ...(matches === railway && railway.length > 1 && { representative_station: true }),
         ...(isDaegu ? { reference: 'https://info.daegu.go.kr/images/1724047465_92695/1403.pdf#page=22' } : {}) } }
   }
 
@@ -281,9 +290,10 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
       const cells = areas.regions.get(area)
       const originId = parkingRegionId(origin)
       const originRegion = cells.get(originId)
+      const originIds = originParkingRegionIds(origin)
       const regions = [...cells.values()].filter(region => region.id !== originId)
       if (originRegion) regions.unshift(originRegion)
-      return regions
+      return regions.map(region => ({ ...region, origin_area: originIds.has(region.id) }))
     },
     async parkingRegionForecasts(points, forecastDays, signal) {
       try {

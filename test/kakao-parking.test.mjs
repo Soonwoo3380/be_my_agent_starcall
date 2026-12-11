@@ -11,6 +11,25 @@ const geometry = { accessible: true, bounds: { west: 127.982, south: 35.481, eas
   contains: place => place.lat === 35.48164 && place.lng === 127.98242 }
 const signal = new AbortController().signal
 
+test('a shared station approach can resolve an unqualified transfer station without picking the parking pin', async t => {
+  const document = (name, address, x, y) => ({ place_name: name, road_address_name: address, x, y })
+  const airport = document('검암역 공항철도', '인천 서해구 검바위로 26', '126.6736422', '37.5692528')
+  let subway = document('검암역 인천2호선', '인천 서해구 검바위로 4', '126.6756754', '37.5686773')
+  const parking = document('검암역 주차장', '인천 서해구 검암동 399-21', '126.6724565', '37.5686044')
+  t.mock.method(globalThis, 'fetch', url => Response.json({ documents: url.pathname.endsWith('/keyword.json') ?
+    [parking, airport, subway] : [] }))
+  const provider = createProviders({ env: { KAKAO_REST_API_KEY: 'test-key' } })
+  const station = await provider.resolve('인천 검암역', signal)
+  assert.equal(station.name, airport.place_name)
+  assert.equal(station.source.representative_station, true)
+  assert.equal((await provider.resolve('검암역 주차장', signal)).name, parking.place_name)
+
+  subway = { ...subway, road_address_name: '인천 서해구 한들로 4', x: '126.69' }
+  const separate = await provider.resolve('인천 검암역', signal)
+  assert.equal(separate.reason, 'ambiguous-location')
+  assert.deepEqual(separate.alternatives.map(item => item.name), [airport.place_name, subway.place_name])
+})
+
 function mockMap(t, documents, complete = true) {
   return t.mock.method(globalThis, 'fetch', url => {
     assert.equal(url.origin, 'https://dapi.kakao.com')

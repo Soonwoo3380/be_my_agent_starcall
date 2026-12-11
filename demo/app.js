@@ -72,6 +72,24 @@ function mapLink(label, href) {
   return link
 }
 
+const answerLinkUrl = String.raw`https://(?:[^\s()[\]<>]|\([^\s()<>]*\))+`
+const answerInline = new RegExp(
+  String.raw`\[([^\[\]\r\n]+)\]\((?:\[${answerLinkUrl}\]\((${answerLinkUrl})\)|(${answerLinkUrl}))\)|\*\*([^*\r\n]+)\*\*`, 'g')
+
+function renderAnswerText(value) {
+  const paragraph = element('p', 'answer-text')
+  const text = String(value).replace(/\\([*\[\]()&])/g, '$1')
+  let offset = 0
+  for (const match of text.matchAll(answerInline)) {
+    const [markup, label, wrappedUrl, url, bold] = match
+    const next = bold ? element('strong', '', bold) : mapLink(label, wrappedUrl ?? url)
+    paragraph.append(text.slice(offset, match.index), next ?? markup)
+    offset = match.index + markup.length
+  }
+  paragraph.append(text.slice(offset))
+  return paragraph
+}
+
 function infoCard(title) {
   const section = element('section', 'info-card panel')
   section.append(element('h3', '', title))
@@ -339,7 +357,7 @@ function renderSearch(search, expanded = false, selectedCoverage, parkingDisplay
 
 function showMessage(title, message, tone = '') {
   const note = element('article', `notice panel ${tone}`)
-  note.append(element('h2', '', title), element('p', 'answer-text', message))
+  note.append(element('h2', '', title), renderAnswerText(message))
   result.replaceChildren(note)
   return note
 }
@@ -359,7 +377,7 @@ function showObservation({ observation, answer }) {
     const parkingSearch = isParkingSearch(search)
     const message = observation.hold_conclusion && reason ? `보류 이유 · ${reason}` : reason
     const notice = showMessage(heading, message || (!parkingSearch && answer) || '관측 계획을 확인하지 못했어요.', status === 'no_plan' ? 'hold' : '')
-    if (observation.hold_detail) notice.append(element('p', 'answer-text', observation.hold_detail))
+    if (observation.hold_detail) notice.append(renderAnswerText(observation.hold_detail))
     const action = observation.hold_action
     const contact = action && mapLink(action.label, action.url)
     if (contact) notice.append(element('p', 'fine-print', action.text), contact)
@@ -372,7 +390,7 @@ function showObservation({ observation, answer }) {
 
   const hero = element('article', 'recommendation panel')
   const parkingOnly = plan.journey?.parking_only
-  hero.append(element('p', 'plan-status', status === 'observe_today'
+  hero.append(element('p', 'plan-status', plan.remote_alternative ? '출발 권역 밖 대안' : status === 'observe_today'
     ? plan.journey?.parking_only ? '오늘 밤 관측 유망' : '오늘 밤 관측 가능'
     : '다음 관측 기회'))
   const time = plan.journey?.parking_only && plan.window
@@ -382,17 +400,21 @@ function showObservation({ observation, answer }) {
   else hero.append(element('h2', 'observe-at', time), element('p', 'place', plan.place.name))
   if (tonightReason) hero.append(element('p', 'reason', tonightReason))
   if (!plan.journey) hero.append(element('p', 'stay', '이 위치에서 관측 · 차량 이동 없음'))
+  if (parkingOnly && observation.parking_plan_coverage) {
+    hero.append(element('p', 'reason', observation.parking_plan_coverage))
+  }
+  if (parkingOnly && observation.parking_trip_comparison) {
+    hero.append(element('p', 'reason', observation.parking_trip_comparison))
+  }
   if (parkingOnly && plan.sky_quality) {
     const maxCloud = plan.conditions?.max_cloud_cover_pct
     const basis = plan.sky_quality.measurement ? '하늘 밝기 기록과 열린 시야 자료' : '주변 야간광과 열린 시야 자료'
     const sky = Number.isFinite(maxCloud) ? ` · 달은 지평선 아래 · 구름 최대 약 ${Math.round(maxCloud)}%로 예보` : ''
     hero.append(element('p', 'reason', `${basis}${sky}`))
   }
-  if (plan.sky_quality && plan.journey) {
-    hero.append(element('p', 'reason', parkingOnly
-      ? `확인한 후보 중 차량 이동이 가장 짧아요.${search?.incomplete ? ' 일부 후보의 검토는 미완료예요.' : ''}`
-      : '확인한 후보 중 차량과 주차 후 도보를 합친 편도 시간이 가장 짧아요.'))
-    if (plan.nearby_reason && !parkingOnly) hero.append(element('p', 'reason', plan.nearby_reason))
+  if (!parkingOnly && plan.sky_quality && plan.journey) {
+    hero.append(element('p', 'reason', '확인한 후보 중 차량과 주차 후 도보를 합친 편도 시간이 가장 짧아요.'))
+    if (plan.nearby_reason) hero.append(element('p', 'reason', plan.nearby_reason))
   }
   if (plan.forecast_recheck_recommended) {
     hero.append(element('p', 'reason', '먼 날짜의 예보예요. 출발 전에 구름과 강수 조건을 다시 확인해 주세요.'))

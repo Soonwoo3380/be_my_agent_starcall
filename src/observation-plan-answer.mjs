@@ -183,6 +183,25 @@ export function parkingHoldDetail(search) {
   return lot ? `카카오맵 등록이 일치한 ${text(lot.name)}의 차량 경로 조회로 넘어가지 못한 이유는 확인하지 못했어요.` : null
 }
 
+export function parkingPlanCoverage(search, status, plan) {
+  if (plan?.remote_alternative) {
+    const origin = search?.discovery_scope?.origin_area
+    const incomplete = origin?.gaps?.length ? ' 출발 권역의 일부 후보는 자료 부족 또는 조회 한도로 검증하지 못했어요.' : ''
+    return `확인한 출발 권역에서 방문 계획을 확정하지 못했어요.${incomplete}`
+  }
+  const incomplete = search?.incomplete ? ' 탐색을 마치지 못해 더 가까운 곳이 있는지는 확인하지 못했어요.' : ''
+  const count = search?.round_trip_qualified_places
+  if (count === 1) return `관측과 방문 조건을 확인한 주차장은 이 한 곳이에요.${incomplete}`
+  if (count > 1) return `확인한 후보 중${status === 'observe_today' ? ' 오늘' : ''} 차량 이동이 가장 짧아요.${incomplete}`
+  return incomplete.trim()
+}
+
+export function parkingTripComparison(plan) {
+  const trip = plan?.today_trip_comparison
+  if (!trip) return ''
+  return `오늘 ${trip.place.name}까지는 편도 ${trip.driving_display}예요. 안내한 날짜로 미루면 편도 ${trip.saved_driving_display} 줄어요.`
+}
+
 function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search }, originLine) {
   const { place, window, journey, conditions, sky_quality: sky, wait_alternative: later } = plan
   const skyBasis = sky.measurement ? '하늘 밝기 기록과' : '주변 야간광 자료와'
@@ -204,12 +223,13 @@ function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search
     ? ` · [카카오맵 주차장](${journey.maps.parking})` : ''
   const waitReason = later?.reason || (later?.saved_driving_seconds > 0 &&
     `편도 차량 이동이 ${later.saved_driving_display ?? approximateDrivingDuration(later.saved_driving_seconds)} 줄어요${later.traffic_basis === 'current_at_lookup' || traffic ? ' (조회 시점 교통 기준)' : ''}.`)
-  const nearest = `확인한 후보 중${status === 'observe_today' ? ' 오늘' : ''} 차량 이동이 가장 짧아요.${search?.incomplete ? ' 일부 후보의 검토는 미완료예요.' : ''}`
   return [
-    `**${text(place.name)} · ${whenWindow(window)}**`,
+    `**${plan.remote_alternative ? '출발 권역 밖 대안 · ' : ''}${text(place.name)} · ${whenWindow(window)}${plan.remote_alternative ? ` · 편도 ${driving}` : ''}**`,
     tonightReason,
-    `**맨눈 관측 유망** ${skyBasis} [열린 시야 근거](${sky.site.source})가 있어요. 그 시간엔 달이 지평선 아래고 구름은 최대 약 ${conditions.max_cloud_cover_pct.toFixed(0)}%로 예보됐어요.${fieldLimit} ${nearest}`,
-    `**가는 길** ${departure} 출발 · 차량 ${driving}${traffic} · [차량 길찾기](${journey.maps.driving})${parkingLink}`,
+    parkingPlanCoverage(search, status, plan),
+    text(parkingTripComparison(plan)),
+    `**맨눈 관측 유망** ${skyBasis} [열린 시야 근거](${sky.site.source})가 있어요. 그 시간엔 달이 지평선 아래고 구름은 최대 약 ${conditions.max_cloud_cover_pct.toFixed(0)}%로 예보됐어요.${fieldLimit}`,
+    `**가는 길** ${departure} 출발 · 차량 편도 ${driving}${traffic} · [차량 길찾기](${journey.maps.driving})${parkingLink}`,
     journey.parking_exit_at && [`**관측 종료·출차** ${when(journey.parking_exit_at)} 관측을 마치고 출차할 계획이에요.`,
       accessLinks, plan.exit_timing_note].filter(Boolean).join(' '),
     originLine,
@@ -240,6 +260,10 @@ export function formatObservationPlan(result) {
         parkingHoldDetail(search), action && `${text(action.text)} [${text(action.label)}](${action.url})`,
         parkingSearchSummary(search), originLine,
       ].filter(Boolean).join('\n\n')
+    }
+    if (result.status === 'location_unresolved' && result.alternatives?.length > 1) {
+      const options = result.alternatives.map(({ name, address }) => `- ${text(name)}${address ? ` (${text(address)})` : ''}`)
+      return ['어느 지점에서 출발하시나요?', ...options].join('\n')
     }
     return [result.reason, search ? describeSearch(search) : null,
       originLine].filter(Boolean).join('\n\n')

@@ -10,6 +10,14 @@ function cellIndex(coordinate) { return Math.floor(coordinate / cellStep) }
 function cellId(column, row) { return `sky:${column}:${row}` }
 export const parkingRegionId = ({ lng, lat }) => cellId(cellIndex(lng), cellIndex(lat))
 
+// Reserve search capacity for the origin cell and cells sharing an edge.
+// The grid only groups forecast requests. Actual proximity is ranked by road time.
+export function originParkingRegionIds({ lng, lat }) {
+  const column = cellIndex(lng), row = cellIndex(lat)
+  return new Set([cellId(column, row), cellId(column - 1, row), cellId(column + 1, row),
+    cellId(column, row - 1), cellId(column, row + 1)])
+}
+
 function polygonBounds(ring) {
   const bounds = { west: Infinity, south: Infinity, east: -Infinity, north: -Infinity }
   for (const [lng, lat] of ring) {
@@ -83,9 +91,10 @@ export function createParkingRegions(boundary, labels, publishedSites) {
         const land = sampleLand(polygon, bounds, extent)
         if (!land) continue
         const publishedParking = published.get(id) ?? []
-        const { lat, lng } = publishedParking[0]?.parking ?? land
+        const publishedView = publishedParking.find(candidate => candidate.site?.same_site)
+        const { lat, lng } = publishedView?.parking ?? land
         const name = names.get(id) ?? `국내 관측 격자 ${bounds.south.toFixed(1)}°N ${bounds.west.toFixed(1)}°E`
-        cells.set(id, { id, name, lat, lng, bounds, publishedSite: publishedParking.length > 0, publishedParking })
+        cells.set(id, { id, name, lat, lng, bounds, publishedSite: Boolean(publishedView), publishedParking })
       }
     }
   }

@@ -75,5 +75,38 @@
         }
       }
     }
+  },
+  {
+    "parking": {
+      "name": "무창포해수욕장 제1공영주차장",
+      "kind": "parking",
+      "lat": 36.2468517,
+      "lng": 126.5390574,
+      "url": "https://www.openstreetmap.org/way/1031334182"
+    },
+    "access": {
+      "parking": {
+        "source": "https://life.ttpk.co.kr/parking/14743",
+        "hours": {
+          "checked_date_kst": "2026-11-13",
+          "always_open": true
+        }
+      }
+    }
+  },
+  {
+    "parking": {
+      "name": "조경철천문대 주차장",
+      "kind": "parking",
+      "lat": 38.1184593649687,
+      "lng": 127.434044748362,
+      "url": "https://place.map.kakao.com/1553937336"
+    },
+    "site": {
+      "same_site": true,
+      "viewing_area": "조경철천문대 주차장 일대의 공개 관측 공간",
+      "source": "https://www.kado.net/news/articleView.html?idxno=1229206",
+      "scope": "현장 취재에서 별도의 천문대 시설 이용 없이 주차장 등 공터에서 관측할 수 있다고 안내합니다. 현재 야간 진입·출차 일정과 주차장 경계의 근거는 별도로 필요합니다."
+    }
   }
 ]

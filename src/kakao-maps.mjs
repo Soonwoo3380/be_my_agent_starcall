@@ -120,7 +120,8 @@ export function createKakaoMaps(env, clock) {
     const result = await request(url, routeKey, signal)
     const route = result?.routes?.[0]
     const { distance, duration } = route?.summary ?? {}
-    if (route?.result_code !== 0) throw failure(routeFailures.get(route?.result_code) ?? 'directions-response')
+    if (route?.result_code !== 0) throw Object.assign(failure(routeFailures.get(route?.result_code) ?? 'directions-response'),
+      { routeResultCode: route?.result_code })
     if (!nonnegative(distance) || !nonnegative(duration)) throw failure('directions-response')
 
     const lastRoad = route.sections?.at?.(-1)?.roads?.at?.(-1)

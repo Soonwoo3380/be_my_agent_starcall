@@ -110,6 +110,8 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
     const exact = candidates.filter(p => p.kind === 'address'
       ? sameAddress(p.name, query) || sameAddress(p.address, query) : norm(p.name) === q)
     const highSpeed = candidates.filter(p => key.endsWith('역') && norm(p.name) === key + '고속철도')
+    const internationalAirport = q.endsWith('공항') && !q.endsWith('국제공항') ? candidates.filter(p =>
+      p.kind === 'keyword' && norm(p.name) === q.replace(/공항$/, '국제공항')) : []
     const [firstWord, ...rest] = shortAddress(query).split(/\s+/)
     const qualifier = rest.length && regions.has(firstWord) ? firstWord : null
     const station = qualifier ? norm(rest.join(' ')) : q
@@ -119,7 +121,7 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
     const stationApproach = stationRoad(railway[0] ?? { address: '' })
     const sharedStation = railway.length < 2 || stationApproach && railway.every(p =>
       stationRoad(p) === stationApproach && haversineMeters(p, railway[0]) <= 300)
-    const matches = exact.length ? exact : highSpeed.length ? highSpeed :
+    const matches = exact.length ? exact : highSpeed.length ? highSpeed : internationalAirport.length ? internationalAirport :
       railway.length && sharedStation ? railway : candidates.length === 1 && norm(candidates[0].name).includes(q) ? candidates : []
     if (!matches.length || matches.some(p => haversineMeters(p, matches[0]) > 1000)) {
       return { unresolved: true, query: location, reason: !matches.length && failure ? failure :
@@ -193,6 +195,7 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
     } catch (error) {
       signal.throwIfAborted()
       return { status: 'unavailable', reason: error.reason ?? 'routing-unavailable',
+        ...(Number.isInteger(error.routeResultCode) && { route_result_code: error.routeResultCode }),
         ...geometry, distance_meters: null, duration_seconds: null, source: source('routing') }
     }
   }
@@ -261,33 +264,37 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
     return lookup.complete ? { status: 'unlisted' } : { status: 'unavailable', reason: 'kakao-parking-lookup-incomplete' }
   }
 
+  async function focusedWeather(point, forecastDays, signal, fields) {
+    try {
+      const [series] = await forecast([point], providers.weather, fields, signal, forecastDays)
+      return series
+    } catch {
+      signal.throwIfAborted()
+      return null
+    }
+  }
+
   return {
     resolve, conditions, forecasts, regionalData, route, space, amenities, localLighting,
-    async cloudForecast(point, forecastDays, signal) {
-      try {
-        const [series] = await forecast([point], providers.weather, { cloud_cover: '%' }, signal, forecastDays)
-        return series
-      } catch {
-        signal.throwIfAborted()
-        return null
-      }
-    },
+    cloudForecast: (point, days, signal) => focusedWeather(point, days, signal, { cloud_cover: '%' }),
+    cloudPrecipitationForecast: (point, days, signal) => focusedWeather(point, days, signal,
+      { cloud_cover: '%', precipitation_probability: '%' }),
     observationWalk, nearbyWalkObservation, observationWalkCoverage,
     parkingGeometry: mappedParkingAt, confirmKakaoParking,
-    async parkingRegions(origin, signal, { includePublic = false, searchArea } = {}) {
+    async parkingRegions(origin, signal, { includePublic = false, searchArea, regionalOnly = Boolean(searchArea) } = {}) {
       const boundary = await boundaryLoader().catch(() => null)
       signal.throwIfAborted()
       if (!boundary) return []
       if (!parkingAreasByBoundary.has(boundary)) parkingAreasByBoundary.set(boundary, createParkingRoadAreas(boundary))
       const areas = parkingAreasByBoundary.get(boundary)
-      const area = searchArea ? `administrative:${searchArea.id}` : areas.roadArea(origin)
+      const area = searchArea ? `administrative:${searchArea.id}:${regionalOnly}` : areas.roadArea(origin)
       if (!areas.regions.has(area)) {
         const extent = searchArea ? observationAreaBoundary(searchArea, boundary) : areas.boundaryFor(area)
         const includesParking = searchArea ? point => areaContains(extent, point) : point => areas.roadArea(point) === area
         const labels = namedSites.map(site => ({ ...site, area: site.address.split(/\s+/).slice(0, 2).join(' ') }))
         const cells = createParkingRegions(extent, labels.filter(includesParking),
           parkingObservationSites.filter(site => includesParking(site.parking)),
-          publicObservationSites.filter(site => (searchArea || site.approach) && includesParking(site)))
+          publicObservationSites.filter(site => (regionalOnly || site.approach) && includesParking(site)))
         for (const region of cells.values()) region.includesParking = includesParking
         areas.regions.set(area, cells)
       }
@@ -312,14 +319,14 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
         return []
       }
     },
-    async parkingCandidatesInRegion(region, signal, { includePublic = false, searchArea } = {}) {
+    async parkingCandidatesInRegion(region, signal, { includePublic = false, searchArea, regionalOnly = Boolean(searchArea) } = {}) {
       const snapshot = await snapshotLoader().catch(() => null)
       signal.throwIfAborted()
       const published = region.publishedParking ??
         parkingObservationSites.filter(({ parking }) => parkingRegionId(parking) === region.id)
       const byParking = new Map(published.map(row => [row.parking.url, row]))
       const publicCandidates = includePublic ? publicObservationSites.filter(point =>
-        (searchArea || point.approach) && parkingRegionId(point) === region.id &&
+        (regionalOnly || point.approach) && parkingRegionId(point) === region.id &&
         (!region.includesParking || region.includesParking(point)))
         .map(({ id, name, lat, lng, source, approach, hours, hours_source, closure }) => ({
           publicView: { id: `public:${id}`, name, lat, lng, url: source, kind: 'public_view' },
@@ -338,7 +345,7 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
       if (includePublic) {
         for (const view of publicViews.get(region.id) ?? []) {
           if (!region.includesParking || region.includesParking(view.publicView)) {
-            publicCandidates.push(searchArea ? view : { ...view, ...mappedPublicViewApproach(view.publicView, at) })
+            publicCandidates.push(regionalOnly ? view : { ...view, ...mappedPublicViewApproach(view.publicView, at) })
           }
         }
       }

@@ -33,6 +33,13 @@ const patterns = [
   { name: '여름철 대삼각형', kind: 'asterism', stars: ['베가', '알타이르', '데네브'],
     hint: '베가에서 시작해 알타이르와 데네브를 이어 큰 삼각형을 찾아보세요.', source: asterismSource },
 ]
+const targetAliases = new Map(Object.entries({
+  orion: '오리온자리', 오리온: '오리온자리', jupiter: '목성', venus: '금성', mars: '화성', saturn: '토성',
+  sirius: '시리우스', vega: '베가', capella: '카펠라', rigel: '리겔', betelgeuse: '베텔게우스',
+  arcturus: '아르크투루스', procyon: '프로키온', altair: '알타이르', aldebaran: '알데바란',
+  spica: '스피카', antares: '안타레스', pollux: '폴룩스', deneb: '데네브', regulus: '레굴루스',
+  wintertriangle: '겨울철대삼각형', summertriangle: '여름철대삼각형',
+}))
 
 function separation(a, b) {
   const x = radians(a.altitude), y = radians(b.altitude)
@@ -73,7 +80,8 @@ function coordinates({ azimuth, altitude }) {
 
 // A direction request needs the position even below the horizon or in poor weather.
 export function namedSkyDirection(point, instant, name) {
-  const normalized = name.normalize('NFC').replace(/\s/g, '')
+  const compact = name.normalize('NFC').replace(/\s/g, '').toLowerCase().replace(/별$/, '')
+  const normalized = targetAliases.get(compact) ?? compact
   const pattern = patterns.find(candidate => candidate.name.replace(/\s/g, '') === normalized)
   const sky = horizontalSky(point, new Date(instant))
   if (pattern) {

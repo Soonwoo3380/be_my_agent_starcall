@@ -276,18 +276,25 @@ export function createPlanning({ providers, clock = Date.now }) {
         score_policy: scorePolicy.version, legacy_reference_threshold: legacyReferenceThreshold, limitations: commonLimits }) } }
   }
 
-  async function evaluateFocus(point, time, focus, targetName, now, signal, base) {
+  async function evaluateFocus(point, time, focus, targetName, targetNames, now, signal, base) {
     const stamp = targetAt(time)
     const result = { ...base, location: point, observe_at: local(time), focus }
-    const direction = focus === 'target_direction' ? namedSkyDirection(point, time, targetName) : null
-    if (focus === 'target_direction' && !direction) {
-      return { ...result, status: 'target_unavailable', target_name: targetName,
-        answer: `${targetName}의 방향을 계산할 천체 자료를 확인하지 못했어요.` }
+    const directions = focus === 'target_direction' ? (targetNames ?? [targetName]).map(requested_name => {
+      const direction = namedSkyDirection(point, time, requested_name)
+      return { requested_name, status: direction ? 'direction_calculated' : 'target_unavailable', ...(direction ?? {}) }
+    }) : []
+    const notFound = name => `${name}의 방향을 계산할 천체 자료를 확인하지 못했어요.`
+    if (directions.length && directions.every(direction => direction.status === 'target_unavailable')) {
+      return { ...result, status: 'target_unavailable',
+        ...(targetNames ? { target_directions: directions } : { target_name: targetName }),
+        answer: directions.map(direction => notFound(direction.requested_name)).join('\n') }
     }
     const days = time <= forecastLimitKst(now, baseForecastDays) ? baseForecastDays : extendedForecastDays
     const sampleTime = hourlyFloor(time)
+    const needsPrecipitation = focus === 'clouds_and_precipitation'
     const series = sampleTime >= hourlyFloor(now) && time <= forecastLimitKst(now, days)
-      ? await providers.cloudForecast(point, days, signal) : null
+      ? await (needsPrecipitation ? providers.cloudPrecipitationForecast?.(point, days, signal) :
+        providers.cloudForecast(point, days, signal)) : null
     const sample = targetAt(sampleTime)
     const snapshot = observationSnapshotAt(point, sample, series, null, null, time)
     const { altitude, illumination, aboveHorizon, sunAltitude } = snapshot.moon
@@ -298,15 +305,31 @@ export function createPlanning({ providers, clock = Date.now }) {
     const cloudText = clouds === null ? '해당 시각의 구름 예보는 확인하지 못했어요.' :
       `${sampleLabel}구름은 ${clouds}%로 예보됐어요.`
     const placeTime = `${point.name} · ${stamp.displayTime}`
-    if (direction) {
-      const anchor = direction.reference_name ? ` (${direction.reference_name} 기준)` : ''
-      const position = `${direction.name}${anchor} 방향은 ${direction.direction}, 고도 약 ${direction.altitude_deg}°예요.`
-      const limitation = !direction.above_horizon ? ' 기준 천체가 지평선 아래에 있어요.' :
-        direction.members?.some(member => !member.above_horizon) ? ' 일부 구성 별은 아직 지평선 아래에 있어요.' : ''
+    if (needsPrecipitation) {
+      const value = snapshot.weather.weather?.precipitationProbability
+      const rain = pct(value) ? round(value) : null
+      const rainText = rain === null ? '강수확률 예보는 확인하지 못했어요.' : `${sampleLabel}강수확률은 ${rain}%예요.`
+      return { ...result, ...weather, precipitation_probability_pct: rain,
+        forecast_sample_at: clouds !== null || rain !== null ? local(sampleTime) : null,
+        status: clouds !== null && rain !== null ? 'evaluated' : clouds !== null || rain !== null ? 'partial_forecast' : 'forecast_unavailable',
+        answer: `${placeTime}. ${cloudText} ${rainText}` }
+    }
+    if (directions.length) {
+      const positions = directions.map(direction => {
+        if (direction.status === 'target_unavailable') return notFound(direction.requested_name)
+        const anchor = direction.reference_name ? ` (${direction.reference_name} 기준)` : ''
+        const position = `${direction.name}${anchor} 방향은 ${direction.direction}, 고도 약 ${direction.altitude_deg}°예요.`
+        const limitation = !direction.above_horizon ? ' 기준 천체가 지평선 아래에 있어요.' :
+          direction.members?.some(member => !member.above_horizon) ? ' 일부 구성 별은 아직 지평선 아래에 있어요.' : ''
+        return `${position}${limitation}${direction.hint ? ' ' + direction.hint : ''}`
+      })
       const visibility = sunAltitude >= 0 ? ' 해가 떠 있어 맨눈으로 찾기 어려워요.' :
         clouds === null ? '' : clouds > 50 ? ' 구름에 가려 맨눈으로 찾기 어려울 수 있어요.' : ''
-      return { ...result, ...weather, status: 'direction_calculated', target_direction: direction,
-        answer: `${placeTime}. ${position}${limitation}${direction.hint ? ' ' + direction.hint : ''}\n${cloudText}${visibility}` }
+      const [{ requested_name, status, ...singleDirection }] = directions
+      return { ...result, ...weather, status: directions.some(direction => direction.status === 'target_unavailable')
+        ? 'partial_direction' : 'direction_calculated',
+        ...(targetNames ? { target_directions: directions } : { target_direction: singleDirection }),
+        answer: `${placeTime}.${targetNames ? '\n' : ' '}${positions.join('\n')}\n${cloudText}${visibility}` }
     }
     const moonText = aboveHorizon ? `달은 고도 ${round(altitude)}°에 떠 있고 밝은 면은 약 ${round(illumination)}%예요.` :
       `달은 지평선 아래(고도 ${round(altitude)}°)에 있어 달빛 방해가 적어요.`
@@ -316,7 +339,7 @@ export function createPlanning({ providers, clock = Date.now }) {
       answer: `${placeTime}. ${cloudText} ${moonText}${cloudAssessment}` }
   }
 
-  async function evaluateLocation({ location, observe_at, focus, target_name }, parent) {
+  async function evaluateLocation({ location, observe_at, focus, target_name, target_names }, parent) {
     const { now, signal, base } = context(parent, Boolean(focus))
     const time = parseInstant(observe_at)
     const point = await providers.resolve(location, signal)
@@ -324,7 +347,7 @@ export function createPlanning({ providers, clock = Date.now }) {
       const unresolved = unresolvedLocation(point)
       return { ...base, ...unresolved, ...(focus && { focus, answer: unresolved.message }) }
     }
-    if (focus) return evaluateFocus(point, time, focus, target_name, now, signal, base)
+    if (focus) return evaluateFocus(point, time, focus, target_name, target_names, now, signal, base)
     const current = time >= hourlyFloor(now) && time < hourlyFloor(now) + 96 * hourMs && Math.abs(point.lat) < 89
     const [[data],direct] = current ? await Promise.all([providers.conditions([point], signal),providers.localLighting?.([point]) ?? []]) : [[noRows],[]]
     return { ...base, location: point, ...observation(point, time, {...data,directLight:direct[0]}, now), access: accessStatus() }

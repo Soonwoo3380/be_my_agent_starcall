@@ -256,7 +256,33 @@ function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search
   ].filter(Boolean).join('\n\n')
 }
 
+export function formatObservationExtras(result) {
+  const { plan, search, search_scope: scope, candidates } = result
+  const type = search?.coastal_distance_meters
+  const requested = search?.requested_candidate_count
+  const comparison = candidates?.slice(1).map(({ place, window, conditions, journey }) => {
+    const cloud = conditions?.max_cloud_cover_pct ?? conditions?.cloud_cover_pct
+    const rain = conditions?.max_precipitation_probability_pct ?? conditions?.precipitation_probability_pct
+    return `- **${text(place.name)}** · ${[whenWindow(window), Number.isFinite(cloud) && `구름 최대 약 ${Math.round(cloud)}%`,
+      Number.isFinite(rain) && `강수확률 약 ${Math.round(rain)}%`, journey?.driving_display && `편도 ${journey.driving_display}`,
+      journey?.public_access && '주차 미확인'].filter(Boolean).join(' · ')}`
+  })
+  const found = candidates?.length ?? (plan ? 1 : 0)
+  const shortage = requested && found < requested
+  return [
+    scope && `탐색 지역은 ${text(scope.name)}입니다.`,
+    type && `해안 범위는 [지도 해안선](${plan?.place_type_evidence?.source ?? 'https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-coastline/'})에서 ${type}m 이내입니다.`,
+    comparison?.length && `**함께 확인한 후보**\n${comparison.join('\n')}`,
+    shortage && `요청한 ${requested}곳 중 추천 조건을 충족한 곳은 ${found}곳입니다.${plan && search.incomplete
+      ? ' 탐색을 완료하지 못했거나 일부 후보의 자료가 부족했어요.' : ''}`,
+  ].filter(Boolean).join('\n\n')
+}
+
 export function formatObservationPlan(result) {
+  return [formatPrimaryPlan(result), formatObservationExtras(result)].filter(Boolean).join('\n\n')
+}
+
+function formatPrimaryPlan(result) {
   const { plan, search, recheck } = result
   if (result.search_area) {
     const area = text(result.search_area.name)

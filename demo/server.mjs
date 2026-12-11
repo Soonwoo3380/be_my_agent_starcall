@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
-import { formatObservationPlan, parkingHoldAction, parkingHoldConclusion, parkingHoldDetail, parkingPlanCoverage, parkingSearchDisplay,
+import { formatObservationExtras, formatObservationPlan, parkingHoldAction, parkingHoldConclusion, parkingHoldDetail, parkingPlanCoverage, parkingSearchDisplay,
   parkingTripComparison } from '../src/observation-plan-answer.mjs'
 import { extendedForecastDays, forecastLimitKst } from '../src/observation-horizon.mjs'
 import { parkingForecastSummary } from '../src/plan-observation.mjs'
@@ -20,28 +20,79 @@ function structuredToolResult(tool) {
   return result && typeof result === 'object' && !Array.isArray(result) ? result : null
 }
 
-export function readRun(body) {
+function completeEvaluationAnswer(answer, tools) {
+  const clauses = answer.split(/[,\n]|(?<=[.!?])\s+/).map(clause => clause.replace(/\s/g, '').toLowerCase())
+  const fieldShown = (label, pct) => clauses.some(clause => label.test(clause) && (pct === null
+    ? /미확인|확인하지못|자료가없|불명/.test(clause) : clause.includes(`${pct}%`)))
+  const unknown = /미확인|확인하지못|자료가없|불명/
+  const missing = tools.flatMap(({ name, value }) => {
+    if (name !== 'evaluate_location' || typeof value.answer !== 'string') return []
+    if (value.focus === 'target_direction') {
+      const targets = value.target_directions ?? [value.target_direction ?? { requested_name: value.target_name }]
+      return targets.flatMap(target => {
+        const label = target.name ?? target.requested_name
+        if (!label || clauses.some(clause => [label, target.requested_name].some(alias =>
+          alias && clause.includes(alias.replace(/\s/g, '').toLowerCase())) && (target.direction
+          ? clause.includes(target.direction.replace(/\s/g, '')) || clause.includes(`${target.altitude_deg}°`) ||
+            !target.above_horizon && clause.includes('지평선아래')
+          : target.status === 'target_unavailable' ? /미확인|확인하지못|계산할.*못/.test(clause) : true))) return []
+        const line = value.answer.split('\n').find(line => line.includes(label))
+        return line ? [line] : []
+      })
+    }
+    if (value.focus !== 'clouds_and_precipitation' && value.focus !== 'clouds_and_moon') return []
+    const cloud = !fieldShown(/구름|운량/, value.cloud_cover_pct) && (value.cloud_cover_pct === null
+      ? '구름 예보는 확인하지 못했어요.' : Number.isFinite(value.cloud_cover_pct) && `구름은 ${value.cloud_cover_pct}%예요.`)
+    const rain = value.focus === 'clouds_and_precipitation' && !fieldShown(/강수확률|비올확률|강수가능성|비가올확률/, value.precipitation_probability_pct) &&
+      (value.precipitation_probability_pct === null ? '강수확률 예보는 확인하지 못했어요.' :
+        Number.isFinite(value.precipitation_probability_pct) && `강수확률은 ${value.precipitation_probability_pct}%예요.`)
+    const moon = value.focus === 'clouds_and_moon' && !clauses.some(clause => /달빛|달은|달이|달고도|월광/.test(clause) &&
+        (/지평선|고도|%/.test(clause) || unknown.test(clause))) &&
+      (value.moon_above_horizon === false ? '달은 지평선 아래에 있어요.' : Number.isFinite(value.moon_altitude_deg) &&
+        `달은 고도 ${value.moon_altitude_deg}°에 떠 있어요.`)
+    return [cloud, rain, moon].filter(Boolean)
+  })
+  return [answer, ...new Set(missing)].join('\n\n')
+}
+
+export function readRun(body, currentLocation) {
   if (body?.guardrail?.blocked) return { answer: '운영 Agent가 이 요청의 처리를 제한했어요.' }
   const message = body?.outputs?.[0]?.outputs?.[0]?.results?.message
-  const answer = message?.data?.text || message?.text
+  const answer = [message?.data?.text, message?.text].find(value => typeof value === 'string' && value.trim())
   const blocks = [...(message?.content_blocks ?? []), ...(message?.data?.content_blocks ?? [])]
-  const tool = blocks.flatMap(block => block.contents ?? [])
-    .findLast(entry => !entry.error && ['plan_stargazing', 'evaluate_location'].includes(entry.name) &&
-      structuredToolResult(entry))
-  const result = structuredToolResult(tool)
-  if (tool?.name === 'evaluate_location' && typeof result?.answer === 'string' && result.answer.trim()) {
-    return { answer: result.answer, observation: null }
+  const tools = blocks.flatMap(block => block.contents ?? []).flatMap(entry => {
+    const value = !entry.error && structuredToolResult(entry)
+    return value ? [{ name: entry.name, value }] : []
+  })
+  const completeAnswer = answer && completeEvaluationAnswer(answer, tools)
+  const plans = tools.filter(tool => tool.name === 'plan_stargazing')
+  const observation = plans.at(-1)?.value
+  const fallback = () => [...new Set(tools.map(({ name, value }) => name === 'plan_stargazing'
+    ? formatObservationPlan(value) : value.answer).filter(value => typeof value === 'string' && value.trim()))].join('\n\n')
+  if (!observation) {
+    const combined = completeAnswer || fallback()
+    if (!combined) throw new Error('Agent response did not contain an answer')
+    return { answer: combined, observation: null }
   }
-  const observation = tool?.name === 'plan_stargazing' ? result : null
-  if (!observation && !(typeof answer === 'string' && answer.trim())) {
-    throw new Error('Agent response did not contain an answer')
-  }
-  if (!observation) return { answer, observation: null }
   const { status, tonight_reason, plan, search, recheck, search_area } = observation
-  const reason = status === 'location_unresolved' ? formatObservationPlan(observation) : observation.reason
+  const heldConstraint = status === 'constraint_unverified' || !plan &&
+    (search_area || observation.search_scope || observation.requested_place_type || observation.request_context?.search_area)
+  const formatted = search_area || status === 'location_unresolved' || heldConstraint
+    ? formatObservationPlan(observation) : undefined
+  const reason = status === 'location_unresolved' ? formatted : observation.reason
   const parkingSearch = !search_area && (search?.parking_only || search?.viewing_goal === 'naked_eye_sky')
-  return { answer: search_area ? formatObservationPlan(observation) : answer,
+  const independent = [...new Set(tools.filter(tool => tool.name === 'evaluate_location').map(tool => tool.value.answer)
+    .filter(value => typeof value === 'string' && value.trim()))]
+  let context = observation.request_context
+  const origin = context?.origin
+  if (isLocation(origin) && currentLocation && Math.abs(origin.lat - currentLocation.lat) < .0001 &&
+      Math.abs(origin.lng - currentLocation.lng) < .0001) {
+    context = { ...context, origin: { ...origin, label: '현재 위치' } }
+  }
+  return { answer: heldConstraint ? [formatted, ...independent].filter(Boolean).join('\n\n') : completeAnswer || fallback(), context,
     observation: { status, reason, tonight_reason, plan, search, recheck, search_area,
+    ...(heldConstraint && { constraint_hold: true }),
+    ...(search_area ? { region_answer: formatted } : { constraints_answer: formatObservationExtras(observation) }),
     ...(parkingSearch && { parking_display: parkingSearchDisplay(search) }),
     ...((plan?.journey?.parking_only || plan?.journey?.public_access) && { parking_plan_coverage: parkingPlanCoverage(search, status, plan),
       parking_trip_comparison: parkingTripComparison(plan) }),
@@ -57,12 +108,12 @@ function json(response, status, value) {
   response.end(JSON.stringify(value))
 }
 
-async function readBody(request) {
+async function readBody(request, maxBytes = 12_000) {
   let bytes = 0
   const chunks = []
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     bytes += chunk.length
-    if (bytes > 12_000) throw new Error('Request too large')
+    if (bytes > maxBytes) throw new Error('Request too large')
     chunks.push(chunk)
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
@@ -73,12 +124,41 @@ function isLocation(location) {
     Math.abs(location.lat) <= 90 && Math.abs(location.lng) <= 180
 }
 
-function readPrompt({ prompt, location }) {
+function readPrompt({ prompt, location, previous, context }, now) {
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2_000) throw new Error('Invalid prompt')
-  if (location === undefined) return prompt.trim()
-  if (!isLocation(location)) throw new TypeError('Invalid location')
-  const coordinates = JSON.stringify({ lat: location.lat, lng: location.lng, label: '현재 위치' })
-  return `[시연 페이지 위치 정보]\n${coordinates}\n\n[사용자 질문]\n${prompt.trim()}`
+  if (location !== undefined && !isLocation(location)) throw new TypeError('Invalid location')
+  const blocks = []
+  if (location !== undefined) {
+    const coordinates = JSON.stringify({ lat: location.lat, lng: location.lng, label: '현재 위치' })
+    blocks.push(`[시연 페이지 위치 정보]\n${coordinates}`)
+  }
+  if (previous !== undefined) {
+    if (!Array.isArray(previous) || previous.length > 3 ||
+        previous.some(value => typeof value !== 'string' || !value.trim() || value.length > 2000)) throw new Error('Invalid history')
+    if (previous.length) blocks.push(`[시연 대화의 이전 사용자 질문]\n${JSON.stringify(previous)}`)
+  }
+  if (context !== undefined) {
+    if (!context || typeof context !== 'object' || Array.isArray(context)) throw new Error('Invalid context')
+    const fields = ['origin', 'search_area', 'travel_mode', 'max_travel_minutes', 'place_type', 'candidate_count',
+      'observe_at', 'observe_from', 'observe_until', 'depart_at', 'tonight_only', 'viewing_goal', 'timing_preference',
+      'require_verified_parking', 'allow_distant', 'exclude_origin', 'search_radius_km']
+    const previousConditions = Object.fromEntries(fields.flatMap(key => {
+      const value = context[key]
+      return typeof value === 'string' && value.length <= 120 || typeof value === 'boolean' || Number.isFinite(value)
+        ? [[key, value]] : []
+    }))
+    const origin = context.origin
+    if (isLocation(origin) && origin.label !== '현재 위치') {
+      previousConditions.origin = { lat: origin.lat, lng: origin.lng,
+        ...(typeof origin.label === 'string' && origin.label.length <= 120 && { label: origin.label }) }
+    } else if (isLocation(origin) && location !== undefined) {
+      previousConditions.origin = { lat: location.lat, lng: location.lng, label: '현재 위치' }
+    }
+    if (Object.keys(previousConditions).length) blocks.push(`[시연 대화의 이전 조회 조건]\n${JSON.stringify(previousConditions)}`)
+  }
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', dateStyle: 'short' }).format(now)
+  blocks.push(`[시연 페이지의 오늘 날짜 · 한국 시각]\n${today}`)
+  return [...blocks, `[사용자 질문]\n${prompt.trim()}`].join('\n\n')
 }
 
 function readRecheck({ location, window, observe_at: observeAt }) {
@@ -148,9 +228,11 @@ export function createDemoServer({ apiKey = process.env.AGENTBUILDER_API_KEY, fe
       return json(response, 415, { error: '요청 형식이 올바르지 않아요.' })
     }
     if (request.url === '/api/recheck-weather') return refreshWeather(request, response, forecastWeather, clock)
-    let prompt
+    let prompt, location
     try {
-      prompt = readPrompt(await readBody(request))
+      const body = await readBody(request, 40_000)
+      prompt = readPrompt(body, clock())
+      location = body.location
     } catch (error) {
       return json(response, 400, { error: error instanceof TypeError && error.message === 'Invalid location'
         ? '위치를 확인하지 못했어요. 위치를 다시 가져오거나 출발지를 직접 입력해주세요.'
@@ -173,7 +255,7 @@ export function createDemoServer({ apiKey = process.env.AGENTBUILDER_API_KEY, fe
         return json(response, upstream.status, { error: '빌더 API 키를 확인할 수 없어요. 키와 Agent 호출 권한을 확인해주세요.' })
       }
       if (!upstream.ok) throw new Error('Agent call failed')
-      json(response, 200, readRun(await upstream.json()))
+      json(response, 200, readRun(await upstream.json(), location))
     } catch {
       if (closed.signal.aborted) return
       json(response, timeout.aborted ? 504 : 502, {

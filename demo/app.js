@@ -4,6 +4,11 @@ const run = document.querySelector('#run')
 const runLabel = document.querySelector('#run-label')
 const progress = document.querySelector('#progress')
 const result = document.querySelector('#result')
+const locationChoice = document.querySelector('#use-location')
+const newConversation = document.querySelector('#new-conversation')
+let previous = []
+let context
+let consentedLocation
 
 const date = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'short' })
 const time = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit', hour12: true })
@@ -367,8 +372,24 @@ function showMessage(title, message, tone = '') {
 
 function showObservation({ observation, answer }) {
   if (!observation) return showMessage('별부름 답변', answer)
+  if (observation.constraint_hold) {
+    return showMessage(observation.search_area ? `${observation.search_area.name} 관측 장소` : '관측 추천 보류', answer, 'hold')
+  }
+  function appendDetails(label, text, expanded) {
+    if (!text?.trim()) return
+    const details = element('details', 'search panel')
+    details.open = expanded
+    details.append(element('summary', '', label), renderAnswerText(text))
+    result.append(details)
+  }
+  function appendAnswer(alreadyShown) {
+    if (answer?.trim() !== alreadyShown?.trim()) appendDetails('별부름 답변', answer, true)
+  }
   if (observation.search_area) {
-    return showMessage(`${observation.search_area.name} 관측 장소`, answer, observation.status === 'no_plan' ? 'hold' : '')
+    const regionalAnswer = observation.region_answer || answer
+    showMessage(`${observation.search_area.name} 관측 장소`, regionalAnswer, observation.plan ? '' : 'hold')
+    appendAnswer(regionalAnswer)
+    return
   }
   const { status, reason, tonight_reason: tonightReason, plan, search, recheck, parking_display: parkingDisplay } = observation
   if (recheck?.place?.name && recheck.observing_night) {
@@ -376,6 +397,7 @@ function showObservation({ observation, answer }) {
       .format(new Date(recheck.observing_night + 'T00:00:00+09:00'))
     const parking = recheck.place.kind === 'public_view' ? ' · 주차 미확인' : ''
     showMessage('예보를 다시 확인할 밤', `${day} 밤 · ${recheck.place.name}${parking}\n${reason || ''}`, 'hold')
+    appendAnswer(reason)
     if (search) result.append(renderSearch(search, false, recheck.forecast_coverage, parkingDisplay))
     return
   }
@@ -392,6 +414,8 @@ function showObservation({ observation, answer }) {
       notice.append(element('h3', '', '확인 범위'), element('p', 'fine-print', parkingDisplay.summary))
     }
     if (search) result.append(renderSearch(search, !parkingSearch, undefined, parkingDisplay))
+    appendDetails('적용한 조건', observation.constraints_answer, true)
+    if (status !== 'constraint_unverified') appendAnswer(message || (!parkingSearch && answer))
     return
   }
 
@@ -443,6 +467,8 @@ function showObservation({ observation, answer }) {
   if (plan.sky_targets?.primary?.name && !plan.sky_quality) cards.append(renderSky(plan.sky_targets))
 
   result.replaceChildren(hero)
+  appendAnswer()
+  appendDetails('확인한 조건과 후보', observation.constraints_answer, true)
   if (carObservation) {
     if (parkingOnly) {
       const route = renderJourney(plan.journey, plan.place)
@@ -483,11 +509,23 @@ function showObservation({ observation, answer }) {
   if (search) result.append(renderSearch(search, false, plan.forecast_coverage, parkingDisplay))
 }
 
-function wantsCurrentLocation(question) {
-  const currentLocation = /(?:내\s*위치|현재\s*위치|(?:내가\s*(?:지금\s*)?|지금\s*)있는\s*(?:곳|자리|동네|데))(?!\s*(?:는|은|말고|대신|없이))/u
-  const fromHere = /^(?:(?:오늘(?:\s*밤)?|지금)\s*)?여기(?:서|에서|부터|\s*(?:근처|주변))/u
-  return currentLocation.test(question) || fromHere.test(question)
-}
+locationChoice.addEventListener('change', () => {
+  if (locationChoice.checked) return
+  consentedLocation = undefined
+  if (context?.origin?.label === '현재 위치') {
+    const { origin, ...remaining } = context
+    context = remaining
+  }
+})
+newConversation.addEventListener('click', () => {
+  previous = []
+  context = undefined
+  consentedLocation = undefined
+  locationChoice.checked = false
+  newConversation.hidden = true
+  prompt.value = ''
+  showMessage('새 대화', '관측 지역이나 출발할 곳을 적어 주세요.')
+})
 
 function getCurrentLocation() {
   return new Promise((resolve, reject) => {
@@ -515,33 +553,43 @@ form.addEventListener('submit', async event => {
     return
   }
   run.disabled = true
+  locationChoice.disabled = true
+  newConversation.disabled = true
   prompt.readOnly = true
   result.setAttribute('aria-busy', 'true')
   try {
     let location
-    if (wantsCurrentLocation(question)) {
+    if (locationChoice.checked && !consentedLocation) {
       runLabel.textContent = '현재 위치 확인 중'
       progress.textContent = '브라우저가 위치 권한을 요청하면 허용 여부를 선택해 주세요.'
       showMessage('현재 위치 확인 중', '위치를 확인하면 관측 계획을 찾아요.', 'waiting')
       try {
-        location = await getCurrentLocation()
+        consentedLocation = await getCurrentLocation()
       } catch (error) {
         showMessage('현재 위치를 확인하지 못했어요', `${error.message} 동네나 가까운 역을 직접 적어주세요.`, 'hold')
         return
       }
     }
+    if (locationChoice.checked) location = consentedLocation
     runLabel.textContent = '관측 계획 찾는 중'
     progress.textContent = '예보와 관측 조건을 확인하고 있어요.'
     showMessage('관측 조건 확인 중', '별부름이 보낸 답변을 기다리고 있어요.', 'waiting')
     const response = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: question, location }) })
+      body: JSON.stringify({ prompt: question, location, previous: previous.length ? previous : undefined, context }) })
     const data = await response.json()
-    if (response.ok) showObservation(data)
+    if (response.ok) {
+      showObservation(data)
+      previous = [...previous, question].slice(-3)
+      context = data.context ?? context
+      newConversation.hidden = false
+    }
     else showMessage('실행하지 못했어요', data.error || '잠시 후 다시 실행해주세요.', 'hold')
   } catch {
     showMessage('연결하지 못했어요', '로컬 서버가 실행 중인지 확인하고 다시 시도해주세요.', 'hold')
   } finally {
     run.disabled = false
+    locationChoice.disabled = false
+    newConversation.disabled = false
     prompt.readOnly = false
     runLabel.textContent = '관측 계획 찾기'
     progress.textContent = ''

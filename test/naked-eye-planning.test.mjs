@@ -148,12 +148,63 @@ test('a cloudy regional tonight does not recommend another night or ask for an o
 })
 
 test('an early morning search for tonight uses the coming evening on the Korean calendar', async t => {
-  const { plan } = await fixture(t, { clock: () => Date.parse('2026-12-08T04:00+09:00') })
+  const site = { ...near, lat: 33.3, lng: 126.45 }
+  const { plan } = await fixture(t, { sites: [site], records: [proof(site)], clock: () => Date.parse('2026-12-08T04:00+09:00') })
   const result = await plan({ search_area: '제주', tonight_only: true, observe_from: '2026-12-08T22:00+09:00' })
   assert.equal(result.status, 'observe_today')
   assert.equal(result.plan.observing_night, '2026-12-08')
   assert.ok(Date.parse(result.plan.window.start_at) >= Date.parse('2026-12-08T22:00+09:00'))
   assert.ok(Date.parse(result.plan.window.end_at) <= Date.parse('2026-12-09T06:00+09:00'))
+})
+
+test('search keeps city, east-side and coastal restrictions and returns distinct qualified candidates', async t => {
+  const west = { name: '거린사슴 쪽 합성 전망대', lat: 33.30738, lng: 126.45456 }
+  const east = { name: '성산 쪽 합성 해안 전망대', lat: 33.458, lng: 126.94 }
+  const inland = { name: '성산 쪽 합성 내륙 전망대', lat: 33.444, lng: 126.914 }
+  const outsideCity = { name: '제주시 쪽 합성 전망대', lat: 33.49, lng: 126.53 }
+  const sites = [west, east, inland, outsideCity]
+  const { plan, calls } = await fixture(t, { sites, records: sites.map(point => proof(point)),
+    overrides: { resolve() { return { ...west, name: '서귀포시청' } } } })
+  const city = await plan({ search_area: '서귀포시', candidate_count: 2, tonight_only: true })
+  assert.equal(city.search_area.name, '제주특별자치도 서귀포시')
+  assert.equal(city.candidates.length, 2)
+  assert.equal(new Set(city.candidates.map(candidate => candidate.place.name)).size, 2)
+  assert.ok(city.candidates.every(candidate => candidate.place.name !== outsideCity.name))
+  assert.match(city.answer, /함께 확인한 후보/)
+
+  const eastern = await plan({ search_area: '제주 동쪽', place_type: 'coastal', candidate_count: 2, tonight_only: true })
+  assert.deepEqual(eastern.candidates.map(candidate => candidate.place.name), [east.name])
+  assert.equal(eastern.plan.place_type_evidence.type, 'coastal')
+  assert.match(eastern.answer, /동경 126\.70° 이상.*해안선.*500m 이내.*요청한 2곳 중 추천 조건을 충족한 곳은 1곳/s)
+  const empty = await plan({ search_area: '영양군', candidate_count: 2, tonight_only: true })
+  assert.deepEqual(empty.candidates, [])
+  assert.match(empty.answer, /영양군.*요청한 2곳 중 추천 조건을 충족한 곳은 0곳/s)
+
+  const boundedTrip = await plan({ search_area: '제주 동쪽', origin: '서귀포시청', travel_mode: 'car',
+    max_travel_minutes: 60, place_type: 'coastal', tonight_only: true })
+  assert.match(boundedTrip.search_scope.name, /제주 동쪽/)
+  assert.equal(boundedTrip.plan.place.name, east.name)
+  assert.equal(boundedTrip.plan.journey.driving_seconds, 45 * 60)
+  assert.deepEqual(calls.routes, [key(east)])
+})
+
+test('a driving limit prioritizes nearby actual routes and separates origin-road problems from overruns', async t => {
+  const routeOrder = []
+  const { plan, calls } = await fixture(t, { sites: [far, near], overrides: {
+    async route(_, destination) {
+      routeOrder.push(destination.name)
+      if (destination.name === near.name) return { status: 'unavailable', route_result_code: 105 }
+      return { status: 'route_found', duration_seconds: 45 * 60, road_endpoint: destination }
+    },
+  } })
+  const result = await plan({ ...request, max_travel_minutes: 30, tonight_only: true })
+  assert.deepEqual(calls.regions, [key(near), key(far)])
+  assert.deepEqual(routeOrder, [near.name, far.name])
+  assert.equal(result.status, 'no_plan')
+  assert.equal(result.search.parking_candidate_outcomes.route_data_missing, 1)
+  assert.equal(result.search.parking_candidate_outcomes.origin_traffic_event, 1)
+  assert.equal(result.search.parking_candidate_outcomes.driving_limit, 1)
+  assert.match(result.reason, /한도 30분을 초과.*차량 경로를 조회하지 못했어요/s)
 })
 
 test('a closer public viewpoint can lead without a parking registration or an exit instruction', async t => {

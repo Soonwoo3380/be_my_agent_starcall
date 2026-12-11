@@ -84,6 +84,7 @@ export function createParkingRegions(boundary, labels, publishedSites, publicSit
 
   for (const polygon of boundary.geometry.coordinates) {
     const extent = polygonBounds(polygon[0])
+    extent.west = Math.max(extent.west, boundary.minimumLng ?? -Infinity)
     for (let row = cellIndex(extent.south); row <= cellIndex(extent.north); row++) {
       for (let column = cellIndex(extent.west); column <= cellIndex(extent.east); column++) {
         const id = cellId(column, row)

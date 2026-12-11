@@ -19,6 +19,7 @@ async function connect(t) {
   const providers = {
     async resolve(name) { return locations[name] ?? { unresolved: true, reason: 'location-not-found', query: name } },
     async cloudForecast() { calls.cloud++; return fixedWeather },
+    async cloudPrecipitationForecast() { return fixedWeather },
     async conditions() {
       calls.full++
       return [{ weather: { value: fixedWeather, status: 'available' },
@@ -50,6 +51,28 @@ test('clouds and moon only share the legacy calculation, expose a short Korean a
   assert.match(value.answer, /황매산 정상주차장.*12월 12일 21:00.*구름은 0%.*달은 지평선 아래/)
   assert.doesNotMatch(value.answer, /점수|대기질|이동|야간 이용/)
   for (const field of ['air_quality', 'score', 'access', 'nightlight']) assert.equal(field in value, false)
+})
+
+test('requesting cloud and precipitation reports both fields without moonlight', async t => {
+  const { evaluate, calls } = await connect(t)
+  const result = (await evaluate({ location: '수서역', observe_at: directionTime,
+    focus: 'clouds_and_precipitation' })).structuredContent
+  assert.equal(result.cloud_cover_pct, 92)
+  assert.equal(result.precipitation_probability_pct, 47)
+  assert.match(result.answer, /구름은 92%.*강수확률은 47%/)
+  assert.doesNotMatch(result.answer, /달|점수/)
+  assert.deepEqual(calls, { cloud: 0, full: 0 })
+})
+
+test('one direction query resolves aliases and preserves available results beside unknown targets', async t => {
+  const { evaluate, calls } = await connect(t)
+  const result = (await evaluate({ location: '수서역', observe_at: directionTime, focus: 'target_direction',
+    target_names: ['Orion', '목성', '시리우스별', '미등록 천체'] })).structuredContent
+  assert.equal(result.status, 'partial_direction')
+  assert.deepEqual(result.target_directions.map(target => target.name ?? target.requested_name),
+    ['오리온자리', '목성', '시리우스', '미등록 천체'])
+  assert.match(result.answer, /오리온자리.*방향.*목성.*방향.*시리우스.*방향.*미등록 천체의 방향을 계산할 천체 자료를 확인하지 못했어요/s)
+  assert.deepEqual(calls, { cloud: 1, full: 0 })
 })
 
 test('Orion gives a calculated reference star direction before cloudy-weather visibility, even at 92% clouds', async t => {

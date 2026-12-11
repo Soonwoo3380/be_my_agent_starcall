@@ -18,8 +18,12 @@
     <div class="layout">
       <form class="request panel" id="observation-form">
         <label for="prompt">별 보러 가고 싶나요?</label>
-        <p id="prompt-hint">“내 위치에서 별 볼 곳 찾아줘”라고 쓰거나 출발할 곳을 적어 주세요.</p>
+        <p id="prompt-hint">관측 지역이나 출발할 곳을 적어 주세요.</p>
         <textarea id="prompt" aria-describedby="prompt-hint" name="prompt" rows="6" maxlength="2000" placeholder="오늘 별 볼 수 있는 곳 찾아줘" required></textarea>
+        <div class="request-options">
+          <label for="use-location"><input id="use-location" type="checkbox"> 현재 위치 사용</label>
+          <button id="new-conversation" type="button" hidden>새 대화</button>
+        </div>
         <button id="run" type="submit"><span aria-hidden="true">✦</span> <span id="run-label">관측 계획 찾기</span></button>
         <p class="form-status" id="progress" role="status"></p>
       </form>

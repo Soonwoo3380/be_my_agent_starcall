@@ -23,16 +23,17 @@ async function submitToServer(server, body, url = '/api/run') {
 
 test('demo forwards only validated opt-in coordinates in the existing Agent payload', async () => {
   const inputs = []
-  const server = createDemoServer({ apiKey: 'local-test-only', async fetchAgent(url, options) {
+  const server = createDemoServer({ apiKey: 'local-test-only', clock: () => Date.parse('2026-12-11T22:00:00+09:00'), async fetchAgent(url, options) {
     assert.match(url, /^https:\/\/byeolbureum-[\w-]+\.agent\.be-myagent\.ai\/agent\/v1\/run$/)
     inputs.push(JSON.parse(options.body))
     return Response.json({ outputs: [{ outputs: [{ results: { message: { text: '로컬 고정 응답' } } }] }] })
   } })
   assert.equal((await submitToServer(server, { prompt: '경북대 근처에서 별을 볼래.' }))[0], 200)
-  assert.deepEqual(inputs[0], { input_value: '경북대 근처에서 별을 볼래.' })
+  const dateBlock = '[시연 페이지의 오늘 날짜 · 한국 시각]\n2026-12-11'
+  assert.deepEqual(inputs[0], { input_value: `${dateBlock}\n\n[사용자 질문]\n경북대 근처에서 별을 볼래.` })
   assert.equal((await submitToServer(server, { prompt: question, location }))[0], 200)
   const coordinateBlock = '[시연 페이지 위치 정보]\n{"lat":35.889,"lng":128.616,"label":"현재 위치"}'
-  assert.deepEqual(inputs[1], { input_value: `${coordinateBlock}\n\n[사용자 질문]\n${question}` })
+  assert.deepEqual(inputs[1], { input_value: `${coordinateBlock}\n\n${dateBlock}\n\n[사용자 질문]\n${question}` })
   const [status, reply] = await submitToServer(server, { prompt: question, location: { lat: 100, lng: 0 } })
   assert.equal(status, 400)
   assert.match(reply.error, /위치를 확인하지 못했어요/)
@@ -217,12 +218,66 @@ test('parking registration attempts, matches and gaps carry the same meaning to 
   assert.doesNotMatch(weatherHold.textContent, /제주관광정보센터|차량 길찾기/)
 })
 
-test('focused evaluation shows the tool answer without unrelated search details', async () => {
+test('focused evaluation falls back to the tool answer when the Agent has no summary', async () => {
   const focus = { focus: 'clouds_and_moon', answer: '구름 8% 예보예요. 달은 지평선 아래에 있어요.' }
-  const clouds = await renderToolReply('evaluate_location', focus)
+  const tool = { name: 'evaluate_location', output: { structured_content: focus } }
+  const clouds = await renderDemoReply(agentReply({ content_blocks: [{ contents: [tool] }] }))
   assert.ok(clouds.textContent.includes(focus.answer))
   assert.doesNotMatch(clouds.textContent, /점수|대기질|탐색 내역|재서술/)
 
+})
+
+test('the Agent summary survives two direction tools and both answers are available as a fallback', async () => {
+  const contents = ['오리온자리', '목성'].map(name => ({ name: 'evaluate_location',
+    output: { structured_content: { focus: 'target_direction', answer: `${name} 방향 확인`, target_direction: { name } } } }))
+  const summary = '오리온자리는 남동쪽이고 목성은 동쪽이에요.'
+  const summarized = await renderDemoReply(agentReply({ text: summary, content_blocks: [{ contents }] }))
+  assert.match(summarized.textContent, new RegExp(summary))
+  const fallback = await renderDemoReply(agentReply({ content_blocks: [{ contents }] }))
+  assert.match(fallback.textContent, /오리온자리 방향 확인.*목성 방향 확인/s)
+  const partial = await renderDemoReply(agentReply({ text: '목성은 동쪽이에요.', content_blocks: [{ contents }] }))
+  assert.match(partial.textContent, /목성은 동쪽이에요.*오리온자리 방향 확인/s)
+})
+
+test('the demo forwards previous plan conditions and does not forward previously used coordinates', async () => {
+  const inputs = []
+  const server = createDemoServer({ apiKey: 'local-test-only', clock: () => Date.parse('2026-12-11T22:00:00+09:00'),
+    async fetchAgent(_, options) {
+      inputs.push(JSON.parse(options.body).input_value)
+      return Response.json(agentReply({ text: '내일 밤의 관측 조건을 확인했어요.' }))
+    } })
+  const [status] = await submitToServer(server, { prompt: '그럼 내일은?',
+    previous: ['오늘 밤 동대구역에서 반 시간 안에 차로 갈 만한 곳 있어?'],
+    context: { origin: '동대구역', travel_mode: 'car', max_travel_minutes: 30, tonight_only: true } })
+  assert.equal(status, 200)
+  assert.match(inputs[0], /시연 대화의 이전 사용자 질문.*반 시간.*시연 대화의 이전 조회 조건.*"origin":"동대구역".*"max_travel_minutes":30.*2026-12-11.*그럼 내일은\?/s)
+  await submitToServer(server, { prompt: '그럼 내일은?', context: { origin: { ...location, label: '현재 위치' }, max_travel_minutes: 30 } })
+  await submitToServer(server, { prompt: '그럼 내일은?', context: { origin: { ...location, label: '테스트 입력 지점' }, max_travel_minutes: 30 } })
+  assert.ok(inputs[2].includes(JSON.stringify({ max_travel_minutes: 30, origin: { ...location, label: '테스트 입력 지점' } })))
+  assert.doesNotMatch(inputs[1], /"lat"|"lng"|시연 페이지 위치 정보/)
+})
+
+test('a recommendation card keeps the Agent answer and a failed required constraint suppresses the suggestion', async () => {
+  const plan = { status: 'observe_today', plan: { place: { name: '전망대' }, observe_at: '2026-12-12T22:30:00+09:00' } }
+  const reply = structured => agentReply({ text: '전망대를 추천해요. 추가 질문의 답은 목성 동쪽이에요.',
+    content_blocks: [{ contents: [{ name: 'plan_stargazing', output: { structured_content: structured } }] }] })
+  assert.match((await renderDemoReply(reply(plan))).textContent, /전망대.*목성 동쪽/s)
+  const held = await renderDemoReply(reply({ status: 'constraint_unverified', reason: '해안 여부를 확인하지 못했어요.' }))
+  assert.match(held.textContent, /해안 여부를 확인하지 못했어요/)
+  assert.doesNotMatch(held.textContent, /전망대를 추천/)
+})
+
+test('a constrained hold keeps separate verified conditions and fills omitted requested measurements', async () => {
+  const plan = { name: 'plan_stargazing', output: { structured_content: { status: 'no_plan',
+    search_area: { name: '제주 동쪽' }, reason: '확인한 범위에서 밤에 이용할 곳을 확정하지 못했어요.' } } }
+  const weather = { name: 'evaluate_location', output: { structured_content: { focus: 'clouds_and_precipitation',
+    cloud_cover_pct: 51, precipitation_probability_pct: 2, answer: '제주공항 구름 51%, 강수확률 2%예요.' } } }
+  const misleading = '서쪽 전망대로 가세요. 구름과 강수확률은 확인했습니다.'
+  const hold = await renderDemoReply(agentReply({ text: misleading, content_blocks: [{ contents: [plan, weather] }] }))
+  assert.match(hold.textContent, /제주 동쪽.*확정하지 못했어요.*구름 51%.*강수확률 2%/s)
+  assert.doesNotMatch(hold.textContent, /서쪽 전망대로 가세요/)
+  const measured = await renderDemoReply(agentReply({ text: '구름과 강수확률은 확인했습니다.', content_blocks: [{ contents: [weather] }] }))
+  assert.match(measured.textContent, /구름은 51%.*강수확률은 2%/s)
 })
 
 test('rechecking requests the original forecast coordinates and window, then reports changes, gaps and expiration', async () => {
@@ -274,7 +329,7 @@ test('rechecking requests the original forecast coordinates and window, then rep
   assert.equal(forecastQueries.length, 2)
 })
 
-test('demo gets current location only when the submitted wording asks for it', async () => {
+test('demo requests location only through opt-in, remembers conversation conditions and resets them', async () => {
   const script = await readFile(new URL('../demo/app.js', import.meta.url), 'utf8')
   const elements = new Map()
   const get = selector => {
@@ -288,26 +343,42 @@ test('demo gets current location only when the submitted wording asks for it', a
     navigator: { geolocation: { getCurrentPosition(allow, deny) { lookups.push({ allow, deny }) } } },
     fetch: async (_, options) => {
       requests.push(JSON.parse(options.body))
-      return Response.json({ answer: '로컬 고정 응답' })
+      return Response.json({ answer: '로컬 고정 응답',
+        context: { origin: '동대구역', travel_mode: 'car', max_travel_minutes: 30, tonight_only: true } })
     },
   })
   const submit = () => get('#observation-form').fire('submit')
-  for (const prompt of ['내 위치에서 별 볼 곳 찾아줘', '오늘 현재 위치 근처에서 별 보고 싶어',
-    '지금 있는 곳에서 별 보러 갈래', '오늘 밤 여기서 별 볼 곳 찾아줘']) {
-    get('#prompt').value = prompt
-    assert.equal(lookups.length, 0)
-    const requestCount = requests.length
-    const pending = submit()
-    assert.equal(lookups.length, 1)
-    await submit()
-    assert.equal(lookups.length, 1)
-    assert.equal(requests.length, requestCount)
-    lookups.pop().allow({ coords: { latitude: location.lat, longitude: location.lng } })
-    await pending
-    assert.deepEqual(requests.at(-1), { prompt, location })
-  }
+  get('#prompt').value = '동대구역에서 차로 30분 안에 별 볼 곳 있어?'
+  await submit()
+  get('#prompt').value = '그럼 내일은?'
+  await submit()
+  assert.deepEqual(requests.at(-1), { prompt: '그럼 내일은?', previous: ['동대구역에서 차로 30분 안에 별 볼 곳 있어?'],
+    context: { origin: '동대구역', travel_mode: 'car', max_travel_minutes: 30, tonight_only: true } })
+  await get('#new-conversation').fire('click')
+  get('#prompt').value = '현재 위치 확인 없이 제주에서 별 볼 곳 알려줘'
+  await submit()
+  assert.deepEqual(requests.at(-1), { prompt: get('#prompt').value })
+  assert.equal(lookups.length, 0)
 
-  get('#prompt').value = '내 위치에서 별 볼 곳 찾아줘'
+  await get('#new-conversation').fire('click')
+  get('#use-location').checked = true
+  get('#prompt').value = '오늘 밤 주변에 별 볼 곳 찾아줘'
+  const pending = submit()
+  assert.equal(lookups.length, 1)
+  const pendingCount = requests.length
+  await submit()
+  assert.equal(requests.length, pendingCount)
+  lookups.pop().allow({ coords: { latitude: location.lat, longitude: location.lng } })
+  await pending
+  assert.deepEqual(requests.at(-1), { prompt: get('#prompt').value, location })
+  get('#prompt').value = '그럼 내일은?'
+  await submit()
+  assert.deepEqual(requests.at(-1).location, location)
+  assert.equal(lookups.length, 0)
+
+  await get('#new-conversation').fire('click')
+  get('#use-location').checked = true
+  get('#prompt').value = '오늘 밤 별 보고 싶어'
   const requestCount = requests.length
   const denied = submit()
   lookups.pop().deny({ code: 1 })
@@ -317,13 +388,6 @@ test('demo gets current location only when the submitted wording asks for it', a
   assert.equal(get('#run').disabled, false)
   assert.equal(get('#prompt').readOnly, false)
 
-  for (const prompt of [question, '범물2동에서 출발해', '경북대에 있어. 여기서 별 볼 곳 찾아줘', '현재 위치는 경북대야',
-    '내 위치 말고 수서역에서 출발할래']) {
-    get('#prompt').value = prompt
-    await submit()
-    assert.deepEqual(requests.at(-1), { prompt })
-    assert.equal(lookups.length, 0)
-  }
 })
 
 test('a tool response renders the reason for the dark observing site before optional star targets', async () => {

@@ -45,6 +45,10 @@ textarea {
 }
 
 button { font: inherit; cursor: pointer; }
+.request-options { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; }
+.request-options label { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 14px; cursor: pointer; }
+.request-options input { accent-color: var(--accent); }
+#new-conversation { padding: 4px 8px; color: var(--muted); border: 1px solid var(--border); border-radius: 7px; background: transparent; font-size: 13px; }
 #run {
   width: 100%;
   display: inline-flex;
@@ -62,7 +66,7 @@ button { font: inherit; cursor: pointer; }
 }
 #run:hover:not(:disabled) { background: #c5ffed; }
 #run:disabled { background: #688a84; cursor: wait; }
-:is(button, textarea, a, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:is(button, input, textarea, a, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .form-status { margin: 10px 0 0; color: var(--accent); font-size: 14px; }
 .form-status:empty { display: none; }
 .result { display: grid; gap: 13px; min-width: 0; }
@@ -73,7 +77,7 @@ button { font: inherit; cursor: pointer; }
 .notice { padding: 26px 30px; }
 .notice.hold h2 { color: var(--warning); }
 .notice.waiting h2 { color: var(--accent); }
-.answer-text { white-space: pre-wrap; }
+.answer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .recommendation {
   background: linear-gradient(119deg, #1c353c, #1c2b3b 62%, #1c2639);

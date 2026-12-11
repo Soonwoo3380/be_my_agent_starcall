@@ -19,6 +19,7 @@ const kinds = ['천문 시설', '산·등산로 주변', '전망 지점', '야�
 const activeTravelModes = ['car', 'walk', 'bicycle']
 const travelMode = z.enum([...activeTravelModes, 'transit']).meta({ enum: activeTravelModes })
 const shape = z.looseObject({})
+const evaluationFocus = z.enum(['clouds_and_moon', 'clouds_and_precipitation', 'target_direction'])
 const agentInstructions = readFileSync(new URL('../AGENT-INSTRUCTIONS.md', import.meta.url), 'utf8')
 const outputBase = {
   status: z.string(), timezone: z.literal('Asia/Seoul').optional(), evaluated_at: z.string().optional(),
@@ -27,9 +28,11 @@ const outputBase = {
 const toolSpecs = {
   plan_stargazing: {
     title: '별 관측 계획 한 번에 찾기',
-    description: '일반적인 별 보기 요청은 viewing_goal=naked_eye_sky로 한 번 호출하세요. “제주 내에서 오늘 밤 별 볼 곳”처럼 지역 안의 관측지를 묻는 요청은 search_area=제주, tonight_only=true를 전달하고 origin과 이동 조건은 생략하세요. 지역 관측지는 하늘 조건과 야간 이용으로 비교합니다. 역·주소·좌표를 출발지로 준 이동 계획은 origin을 사용하고 허용한 날짜의 차량 시간을 비교합니다. 주차가 확인된 장소를 요청했을 때만 require_verified_parking=true를 전달하세요. 공개 공간의 접근점만 확인한 결과는 차량 접근 가능 · 주차 미확인 표시를 유지하세요. 운전 한도와 원거리 이동 허용은 사용자가 명시한 경우에만 전달하세요. 보류 응답에 목적지나 길찾기를 추가하지 마세요. 8~14일 예보는 다시 확인할 참고 정보입니다. 밝은 별과 천체 중심 계획은 viewing_goal을 생략합니다.',
+    description: '일반적인 별 보기에는 viewing_goal=naked_eye_sky를 전달하세요. 지역 안에서 찾으면 시·도, 시·군·구 또는 제주 동쪽을 search_area에 전달하세요. 오늘 밤만 가능하면 tonight_only=true, 해안만 원하면 place_type=coastal, 요청한 후보 수는 candidate_count에 전달하세요. 차량 여행 요청은 origin과 이동 조건을 사용합니다. 주차 확인을 요청했을 때만 require_verified_parking=true를 전달하세요. 차량 접근점만 확인했으면 주차 미확인 표시를 유지하세요. 운전 한도와 원거리 이동 허용은 명시한 경우에만 전달하세요. 보류 응답에는 이동을 권하지 마세요. 8~14일 예보는 재확인용입니다. 밝은 별과 천체 중심 계획은 viewing_goal을 생략합니다.',
     input: z.strictObject({ origin: location.optional(),
-      search_area: z.string().trim().min(2).max(40).optional().describe('출발 경로 없이 그 안의 관측지를 비교할 국내 시·도. 예: 제주, 강원도, 서울'),
+      search_area: z.string().trim().min(2).max(40).optional().describe('관측지를 제한할 국내 시·도, 시·군·구 또는 제주 동쪽. 이동 조건을 함께 요청하면 origin도 전달하세요.'),
+      place_type: z.literal('coastal').optional().describe('해안에 있는 곳으로 한정하면 coastal을 전달하세요. 지도 해안선 500m 이내를 비교합니다.'),
+      candidate_count: z.number().int().min(1).max(5).optional().describe('사용자가 요청한 서로 다른 추천 후보 수. 기본 1곳, 최대 5곳.'),
       tonight_only: z.boolean().optional().describe('오늘 밤으로 관측이 제한된 경우 true. 지역 안에서 오늘 밤 볼 곳을 물으면 true, 다른 날도 괜찮으면 생략'),
       viewing_goal: z.literal('naked_eye_sky').optional().describe('일반적인 별 보기 요청에서 별이 많이 보일 만한 넓은 밤하늘을 찾을 때 설정'),
       travel_mode: travelMode.optional(),
@@ -45,7 +48,8 @@ const toolSpecs = {
       timing_preference: z.enum(['today_first', 'best_available']).optional().describe('날짜 상관없이 가장 좋은 때를 요청하면 best_available. 맨눈 주차 관측에서는 차량 시간이 같은 후보의 오늘 우선 여부에 적용'),
     }).refine(args => args.observe_at === undefined || args.observe_from === undefined && args.observe_until === undefined,
       '단일 관측 시각과 관측 구간을 함께 입력할 수 없습니다.'),
-    output: { origin: shape.optional(), search_area: shape.optional(), search: shape.optional(), plan: shape.optional(),
+    output: { origin: shape.optional(), search_area: shape.optional(), search_scope: shape.optional(), search: shape.optional(),
+      plan: shape.optional(), candidates: z.array(shape).optional(), request_context: shape.optional(),
       reason: z.string().optional(), tonight_reason: z.string().optional(), recheck: shape.optional() },
     formatAnswer: formatObservationPlan,
   },
@@ -74,13 +78,16 @@ const toolSpecs = {
   },
   evaluate_location: {
     title: '한 장소의 별 관측 조건 확인',
-    description: '한 장소·시각의 구름과 달빛만 물으면 focus=clouds_and_moon을 사용하세요. 별·별자리 방향에는 focus=target_direction과 target_name을 전달하세요. 흐리거나 지평선 아래여도 계산한 방향과 고도를 먼저 안내하며, 두 모드에서는 도구의 한국어 답변을 그대로 전달하세요. 전체 관측 조건과 점수는 focus를 생략하세요. 여러 시간대 비교에는 get_best_time을 쓰세요.',
-    input: z.strictObject({ location, observe_at: instant, focus: z.enum(['clouds_and_moon', 'target_direction']).optional(),
-      target_name: z.string().trim().min(1).max(60).optional().describe('방향을 물은 천체 또는 별자리의 한국어 이름. 예: 오리온자리, 시리우스') })
-      .refine(args => args.focus === 'target_direction' ? Boolean(args.target_name) : args.target_name === undefined,
-        '방향을 확인할 때는 focus=target_direction과 target_name을 함께 입력하세요.'),
+    description: '한 장소·시각의 구름과 달빛에는 focus=clouds_and_moon, 구름과 강수확률에는 focus=clouds_and_precipitation을 사용하세요. 천체 방향에는 focus=target_direction과 target_name을, 여러 대상에는 target_names를 사용하세요. 계산한 방향과 고도를 먼저 안내하세요. 전체 관측 조건과 점수는 focus를 생략하세요. 여러 시간대 비교에는 get_best_time을 쓰세요.',
+    input: z.strictObject({ location, observe_at: instant, focus: evaluationFocus.optional(),
+      target_name: z.string().trim().min(1).max(60).optional().describe('방향을 물은 천체 또는 별자리 한 개'),
+      target_names: z.array(z.string().trim().min(1).max(60)).min(1).max(8).optional().describe('같은 장소와 시각에 방향을 물은 천체 목록') })
+      .refine(({ focus, target_name, target_names }) => focus === 'target_direction' ?
+        Boolean(target_name) !== Boolean(target_names) : target_name === undefined && target_names === undefined,
+        '방향을 확인할 때는 focus=target_direction과 target_name 또는 target_names 중 하나를 입력하세요.'),
     output: { location: shape.optional(), score: z.number().nullable().optional(), sources: shape.optional(),
-      focus: z.enum(['clouds_and_moon', 'target_direction']).optional(), answer: z.string().optional(), target_direction: shape.optional() },
+      focus: evaluationFocus.optional(), answer: z.string().optional(), target_direction: shape.optional(),
+      target_directions: z.array(shape).optional() },
     formatAnswer: value => value.answer,
   },
   find_stargazing_spots: {

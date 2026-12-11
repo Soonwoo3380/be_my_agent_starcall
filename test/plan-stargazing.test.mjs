@@ -100,7 +100,7 @@ test('a named origin during a location provider failure is distinguished from a 
   assert.equal(named.result.location_issue, 'kakao-key-missing')
   assert.match(named.answer, /카카오 장소 조회/)
   assert.doesNotMatch(named.answer, /알려주세요|날씨|운전 한도/)
-  const missing = await plan(client, { viewing_goal: 'naked_eye_sky' })
+  const missing = await plan(client, { viewing_goal: 'naked_eye_sky', travel_mode: 'car' })
   assert.equal(missing.result.status, 'location_required')
   assert.match(missing.answer, /동네나 가까운 역/)
 })

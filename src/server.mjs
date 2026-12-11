@@ -28,9 +28,9 @@ const outputBase = {
 const toolSpecs = {
   plan_stargazing: {
     title: '별 관측 계획 한 번에 찾기',
-    description: '일반적인 별 보기에는 viewing_goal=naked_eye_sky를 전달하세요. 지역 안에서 찾으면 시·도, 시·군·구 또는 제주 동쪽을 search_area에 전달하세요. 오늘 밤만 가능하면 tonight_only=true, 해안만 원하면 place_type=coastal, 요청한 후보 수는 candidate_count에 전달하세요. 차량 여행 요청은 origin과 이동 조건을 사용합니다. 주차 확인을 요청했을 때만 require_verified_parking=true를 전달하세요. 차량 접근점만 확인했으면 주차 미확인 표시를 유지하세요. 운전 한도와 원거리 이동 허용은 명시한 경우에만 전달하세요. 보류 응답에는 이동을 권하지 마세요. 8~14일 예보는 재확인용입니다. 밝은 별과 천체 중심 계획은 viewing_goal을 생략합니다.',
+    description: '일반적인 별 보기에는 viewing_goal=naked_eye_sky를 전달하세요. 지역과 출발지를 지정하지 않은 일반 장소 추천은 search_area=전국으로 바로 호출하세요. 지역 안에서 찾으면 시·도, 시·군·구 또는 제주 동쪽을 search_area에 전달하세요. 오늘 밤 관측 요청은 tonight_only=true, 해안만 원하면 place_type=coastal, 요청한 후보 수는 candidate_count에 전달하세요. 근처 탐색이나 차량 여행은 origin이 필요하고 사용자가 정한 이동 조건을 유지합니다. 주차 확인을 요청했을 때만 require_verified_parking=true를 전달하세요. 차량 접근점만 확인했으면 주차 미확인 표시를 유지하세요. 운전 한도와 원거리 이동 허용은 명시한 경우에만 전달하세요. 보류 응답에는 이동을 권하지 마세요. 8~14일 예보는 재확인용입니다. 밝은 별과 천체 중심 계획은 viewing_goal을 생략합니다.',
     input: z.strictObject({ origin: location.optional(),
-      search_area: z.string().trim().min(2).max(40).optional().describe('관측지를 제한할 국내 시·도, 시·군·구 또는 제주 동쪽. 이동 조건을 함께 요청하면 origin도 전달하세요.'),
+      search_area: z.string().trim().min(2).max(40).optional().describe('전국 또는 관측지를 제한할 국내 시·도, 시·군·구, 제주 동쪽. 일반 장소 추천에 지역과 출발지가 없으면 전국. 이동 조건을 함께 요청하면 origin도 전달하세요.'),
       place_type: z.literal('coastal').optional().describe('해안에 있는 곳으로 한정하면 coastal을 전달하세요. 지도 해안선 500m 이내를 비교합니다.'),
       candidate_count: z.number().int().min(1).max(5).optional().describe('사용자가 요청한 서로 다른 추천 후보 수. 기본 1곳, 최대 5곳.'),
       tonight_only: z.boolean().optional().describe('오늘 밤으로 관측이 제한된 경우 true. 지역 안에서 오늘 밤 볼 곳을 물으면 true, 다른 날도 괜찮으면 생략'),

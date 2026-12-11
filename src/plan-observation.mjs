@@ -1027,15 +1027,18 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
     const now = clock()
     const deadline = AbortSignal.timeout(maxPlanningMs)
     const signal = parent ? AbortSignal.any([deadline, parent]) : deadline
-    const base = { timezone: 'Asia/Seoul', evaluated_at: new Date(now).toISOString(), request_context: args,
-      ...(args.place_type && { requested_place_type: args.place_type }) }
     const requestedArea = observationArea(args.search_area)
     const useDarkSky = args.viewing_goal === 'naked_eye_sky' || args.search_area !== undefined ||
       args.place_type !== undefined || args.candidate_count !== undefined
     const originArea = useDarkSky && args.origin !== undefined ? observationArea(args.origin) : null
     const routeRequested = args.travel_mode !== undefined || args.depart_at !== undefined ||
       args.max_travel_minutes !== undefined || args.exclude_origin === true
-    const searchArea = routeRequested ? null : requestedArea ?? originArea
+    const defaultArea = args.viewing_goal === 'naked_eye_sky' && args.origin === undefined && args.search_area === undefined &&
+      args.search_radius_km === undefined && !routeRequested ? observationArea('전국') : null
+    const searchArea = routeRequested ? null : requestedArea ?? originArea ?? defaultArea
+    const base = { timezone: 'Asia/Seoul', evaluated_at: new Date(now).toISOString(),
+      request_context: defaultArea ? { ...args, search_area: defaultArea.name } : args,
+      ...(args.place_type && { requested_place_type: args.place_type }) }
     const scopeArea = requestedArea ?? searchArea
     const scopeBoundary = scopeArea && scopeArea.id !== 'national' ? observationAreaBoundary(scopeArea) : null
     const allowDistant = args.allow_distant === true

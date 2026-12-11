@@ -167,6 +167,32 @@ test('a regional result links to the observation site without implying a route o
   assert.match(locationLink.href, /,33\.3,126\.45$/)
 })
 
+test('the first nationwide recommendation remains visible when the Agent truncates tool details', async () => {
+  const { formatObservationPlan } = await import('../src/observation-plan-answer.mjs')
+  const result = { status: 'observe_today', search_area: { name: '전국' },
+    request_context: { search_area: '전국', viewing_goal: 'naked_eye_sky', tonight_only: true },
+    plan: { place: { name: '합성 전국 관측지', lat: 33.3, lng: 126.45 }, observe_at: '2026-12-11T22:30:00+09:00',
+      window: { start_at: '2026-12-11T22:00:00+09:00', end_at: '2026-12-11T23:00:00+09:00' },
+      conditions: { max_cloud_cover_pct: 5 }, sky_quality: { moonless_window: true, site: { source: 'https://example.org/view' } },
+      site_access_source: 'https://example.org/night-access' },
+    search: { incomplete: true, gaps: ['parking_region_limit'], forecast_coverage: { sample: 'x'.repeat(6000) } } }
+  const answer = formatObservationPlan(result)
+  const content = [{ type: 'text', text: answer }]
+  const output = { content, structured_content: result, is_error: false, result_type: 'tool' }
+  const serialized = JSON.stringify(output)
+  const truncated = serialized.slice(0, 6000) + `\n...[truncated tool=plan_stargazing original_chars=${serialized.length} keep_chars=6000; request a smaller window/limit next time]`
+  for (const toolOutput of [output, truncated]) {
+    const agent = agentReply({ text: answer, content_blocks: [{ contents: [{ name: 'plan_stargazing',
+      tool_input: result.request_context, output: toolOutput }] }] })
+    const demo = await renderDemoReply(agent)
+    assert.match(demo.textContent, /전국 관측 추천.*합성 전국 관측지.*12월 11일.*오후 10:00.*관측 장소 위치.*현장 야간 이용 근거.*일부 장소/s)
+    assert.doesNotMatch(demo.textContent, /차량 길찾기|가까운 역을 알려주세요/)
+    const links = demo.children[0].children[1].children.filter(child => child.href)
+    assert.match(links.find(link => link.textContent === '관측 장소 위치 ↗').href, /,33\.3,126\.45$/)
+    assert.equal(links.find(link => link.textContent === '현장 야간 이용 근거 ↗').href, result.plan.site_access_source)
+  }
+})
+
 test('an ambiguous origin shows the station choices and asks a single question', async () => {
   const result = { status: 'location_unresolved', reason: '출발지를 하나로 확인하지 못했습니다.',
     alternatives: [{ name: '가상역 1호선', address: '가상시 첫길 1' }, { name: '가상역 2호선', address: '가상시 다른길 2' }] }

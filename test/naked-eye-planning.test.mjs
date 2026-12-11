@@ -147,6 +147,35 @@ test('a cloudy regional tonight does not recommend another night or ask for an o
   assert.doesNotMatch(result.answer, /출발하시나요/)
 })
 
+test('unscoped naked-eye discovery compares nationwide tonight while preserving explicit constraints', async t => {
+  const west = { ...near, lat: 33.30738, lng: 126.45456 }
+  const east = { ...far, lat: 33.458, lng: 126.94 }
+  const { plan, calls } = await fixture(t, { sites: [west, east], records: [proof(west), proof(east)], overrides: {
+    resolve() { assert.fail('An unscoped search must not choose a departure point') },
+    route() { assert.fail('An unscoped search must not estimate a route') },
+  } })
+  const args = { viewing_goal: 'naked_eye_sky', tonight_only: true, candidate_count: 2 }
+  const implicit = await plan(args)
+  const explicit = await plan({ ...args, search_area: '전국' })
+  assert.deepEqual(implicit, explicit)
+  assert.equal(implicit.status, 'observe_today')
+  assert.equal(implicit.search_area.name, '전국')
+  assert.deepEqual(implicit.request_context, { ...args, search_area: '전국' })
+  assert.equal(implicit.candidates.length, 2)
+  assert.equal(implicit.plan.journey, undefined)
+  assert.ok(Date.parse(implicit.plan.window.end_at) <= Date.parse('2026-12-09T06:00+09:00'))
+
+  const discoveries = calls.regions.length
+  for (const constraint of [{ travel_mode: 'car' }, { max_travel_minutes: 30 }, { search_radius_km: 10 }]) {
+    const missing = await plan({ ...args, ...constraint })
+    assert.equal(missing.status, 'location_required')
+    assert.equal(missing.request_context.search_area, undefined)
+  }
+  const unknown = await plan({ ...args, search_area: '확인 불가 지역' })
+  assert.equal(unknown.status, 'area_unsupported')
+  assert.equal(calls.regions.length, discoveries)
+})
+
 test('an early morning search for tonight uses the coming evening on the Korean calendar', async t => {
   const site = { ...near, lat: 33.3, lng: 126.45 }
   const { plan } = await fixture(t, { sites: [site], records: [proof(site)], clock: () => Date.parse('2026-12-08T04:00+09:00') })

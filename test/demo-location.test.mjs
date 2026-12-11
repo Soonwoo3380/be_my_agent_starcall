@@ -121,8 +121,8 @@ test('a remote parking alternative shows its driving time and the origin-area co
   }, search: { parking_only: true, round_trip_qualified_places: 1,
     discovery_scope: { origin_area: { gaps: ['naked_eye_evidence_missing'] } } } }
   const demo = await renderToolReply('plan_stargazing', result)
-  assert.match(demo.children[0].textContent, /출발 권역 밖 대안.*합성 원거리 주차장.*약 3시간 55분/s)
-  assert.match(demo.children[0].textContent, /출발 권역에서 방문 계획을 확정하지 못했어요.*일부 후보는.*검증하지 못했어요/)
+  assert.match(demo.children[0].textContent, /원거리 대안.*합성 원거리 주차장.*약 3시간 55분/s)
+  assert.match(demo.children[0].textContent, /더 가까운 방문 계획을 확정하지 못했어요.*일부 후보는.*검증하지 못했어요/)
   assert.doesNotMatch(demo.children[0].textContent, /차량 이동이 가장 짧아요/)
 
   result.status = 'observe_later'
@@ -133,6 +133,21 @@ test('a remote parking alternative shows its driving time and the origin-area co
     saved_driving_display: '약 3시간 30분' }
   const later = await renderToolReply('plan_stargazing', result)
   assert.match(later.children[0].textContent, /합성 가까운 주차장.*약 25분.*오늘 합성 원거리 주차장.*편도 약 3시간 30분 줄어요/s)
+})
+
+test('a public viewpoint card links to a vehicle access point and preserves the unknown parking status', async () => {
+  const driving = 'https://map.kakao.com/link/by/car/출발지,37.5,127.0/접근%20지점,37.8,127.3'
+  const demo = await renderToolReply('plan_stargazing', { status: 'observe_today',
+    plan: { place: { name: '합성 공개 전망대', kind: 'public_view' }, observe_at: '2026-12-12T22:30:00+09:00',
+      window: { start_at: '2026-12-12T22:00:00+09:00', end_at: '2026-12-12T23:00:00+09:00' },
+      journey: { public_access: true, parking_status: 'unverified', departure_at: '2026-12-12T21:15:00+09:00',
+        driving_display: '약 35분', maps: { driving }, night_access_sources: { site: 'https://example.org/hours' } } },
+    search: { viewing_goal: 'naked_eye_sky', public_access: true, public_point_forecasts_checked: 1 },
+  })
+  const hero = demo.children[0]
+  assert.match(hero.textContent, /^차량 접근 가능 · 주차 미확인.*합성 공개 전망대.*편도 약 35분.*접근 지점 길찾기/s)
+  assert.doesNotMatch(demo.textContent, /오후 9:15|주차와 출차|귀가 차량|도보/)
+  assert.ok(hero.children.some(item => item.children?.some(link => link.href === driving)))
 })
 
 test('an ambiguous origin shows the station choices and asks a single question', async () => {
@@ -360,6 +375,7 @@ test('the public parking record and forecast hold reach the demo with the date a
   const mockKakaoUrl = 'https://place.map.kakao.com/12345'
   const calls = []
   let cloud = 8
+  let drivingSeconds = 16 * 60
   function weather(points, forecastDays) {
     const time = Array.from({ length: forecastDays * 24 }, (_, i) =>
       new Date(Date.UTC(2026, 11, 9, i)).toISOString().slice(0, 16))
@@ -391,7 +407,7 @@ test('the public parking record and forecast hold reach the demo with the date a
     },
     async route(_, parking) {
       assert.equal(parking.url, mockKakaoUrl)
-      return { status: 'route_found', duration_seconds: 16 * 60, road_endpoint: parking }
+      return { status: 'route_found', duration_seconds: drivingSeconds, road_endpoint: parking }
     },
   } })
   const client = new Client({ name: 'parking-demo-test', version: '1' })
@@ -417,7 +433,7 @@ test('the public parking record and forecast hold reach the demo with the date a
   assert.match(response.content[0].text, /무렵 출발.*약 16분/)
   assert.match(response.content[0].text, /관측 종료·출차[\s\S]+옷차림.*도착 기온 약 4°C[\s\S]+볼거리/)
   assert.ok(response.content[0].text.includes(structured.plan.sky_highlights[0].name))
-  assert.deepEqual(calls, [4])
+  assert.deepEqual(calls, [4, 7])
   let currentReply = response
   const agentBody = () => ({ outputs: [{ outputs: [{ results: { message: { text: currentReply.content[0].text, data: {
     content_blocks: [{ contents: [{ name: 'plan_stargazing', output: { structured_content: currentReply.structuredContent } }] }],
@@ -488,4 +504,20 @@ test('the public parking record and forecast hold reach the demo with the date a
   assert.notEqual(choices[0].journey.departure_at, choices[1].journey.departure_at)
   assert.match(get('#result').children[0].textContent, /12월 9일.*오후 11:00.*12월 10일.*오전 12:00/s)
   t.diagnostic(`같은 고정 예보의 시간 제한 → ${choices.map(plan => `${plan.window.start_at} · 출발 ${plan.journey.departure_at}`).join(' → ')}`)
+
+  cloud = 8
+  drivingSeconds = 250 * 60
+  currentReply = await call()
+  const noNearby = currentReply.structuredContent
+  assert.equal(noNearby.status, 'no_plan')
+  assert.equal(noNearby.search.distant_qualified_places, 1)
+  assert.doesNotMatch(JSON.stringify(noNearby), /황매산|길찾기/)
+  await get('#observation-form').fire('submit')
+  assert.match(get('#result').children[0].textContent, /^시연용 출발 좌표 주변에서 방문할 곳을 확정하지 못했어요/)
+  assert.doesNotMatch(get('#result').textContent, /황매산|길찾기/)
+
+  currentReply = await client.callTool({ name: 'plan_stargazing', arguments: { ...argumentsForPlan, allow_distant: true } })
+  assert.equal(currentReply.structuredContent.plan.remote_alternative, true)
+  await get('#observation-form').fire('submit')
+  assert.match(get('#result').children[0].textContent, /^원거리 대안.*황매산 정상주차장.*편도 약 4시간 10분.*카카오 차량 길찾기/s)
 })

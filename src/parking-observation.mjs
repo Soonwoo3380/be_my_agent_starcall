@@ -2,8 +2,17 @@ import { scorePolicy } from '../core/observation-score.ts'
 import { observingEnvironment } from '../core/observing-environment.mjs'
 import { assessNakedEyeSite } from './naked-eye-sky.mjs'
 import { documentedObservationAccess } from './observation-access.mjs'
+import { haversineMeters } from '../core/discovery.ts'
 
 const publishedSource = value => typeof value === 'string' && value.startsWith('https://')
+// A routing engine may snap a mapped entrance to the adjacent public road.
+const maximumApproachSnapMeters = 40
+
+export function publicApproachGeometry(approach) {
+  if (!publishedSource(approach?.source) || ![approach.lat, approach.lng].every(Number.isFinite)) return null
+  return { accessible: true, contains: endpoint => Number.isFinite(endpoint?.lat) && Number.isFinite(endpoint?.lng) &&
+    haversineMeters(approach, endpoint) <= maximumApproachSnapMeters }
+}
 
 export function mappedDailyAccess(source, openingHours, checkedDate) {
   const daily = /^(\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(openingHours ?? '')
@@ -37,6 +46,7 @@ export function parkingVisitAccess({ candidate, geometry, arrival, from, until, 
   const { access, parking, site, closure } = candidate
   if (publishedSource(closure?.source) && Number.isFinite(Date.parse(closure.from)) &&
       Date.parse(closure.from) <= until && Date.parse(closure.through) >= arrival) return 'closed'
+  if (candidate.publicView) return documentedObservationAccess(site.access, candidate.managedSite, arrival, until, now)
   const mappedRule = geometry?.openingHours
   const mappedHours = mappedDailyAccess(parking.url, mappedRule, geometry?.checkedDate)
   if (mappedRule && !mappedHours) return 'unverified'

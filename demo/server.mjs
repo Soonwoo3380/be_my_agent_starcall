@@ -7,7 +7,7 @@ import { extendedForecastDays, forecastLimitKst } from '../src/observation-horiz
 import { parkingForecastSummary } from '../src/plan-observation.mjs'
 import { createProviders, hourMs } from '../src/providers.mjs'
 
-const endpoint = 'https://byeolbureum-1c5d40.agent.be-myagent.ai/agent/v1/run'
+const endpoint = 'https://byeolbureum-abc210.agent.be-myagent.ai/agent/v1/run'
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
@@ -42,10 +42,10 @@ export function readRun(body) {
   const parkingSearch = search?.parking_only || search?.viewing_goal === 'naked_eye_sky'
   return { answer, observation: { status, reason, tonight_reason, plan, search, recheck,
     ...(parkingSearch && { parking_display: parkingSearchDisplay(search) }),
-    ...(plan?.journey?.parking_only && { parking_plan_coverage: parkingPlanCoverage(search, status, plan),
+    ...((plan?.journey?.parking_only || plan?.journey?.public_access) && { parking_plan_coverage: parkingPlanCoverage(search, status, plan),
       parking_trip_comparison: parkingTripComparison(plan) }),
     ...(parkingSearch && status === 'no_plan' && !recheck && {
-      hold_conclusion: parkingHoldConclusion(search), hold_detail: parkingHoldDetail(search),
+      hold_conclusion: parkingHoldConclusion(search, observation.origin), hold_detail: parkingHoldDetail(search),
       hold_action: parkingHoldAction(search),
     }),
   } }

@@ -185,13 +185,13 @@ function renderDarkSky(sky) {
 function renderDeparture(journey, exitNote) {
   const summary = element('div', 'departure-summary')
   const departure = dateTime(journey.departure_at)
-  const departureLabel = departure && (journey.departure_is_latest_safe_minute
+  const departureLabel = !journey.public_access && departure && (journey.departure_is_latest_safe_minute
     ? `${departure}까지` : journey.departure_user_specified === false ? `${departure} 무렵` : departure)
   const driving = journey.driving_display ?? approximateDrivingDuration(journey.driving_seconds)
   const trip = element('p', 'departure-line')
   if (departureLabel) trip.append(element('strong', '', `${departureLabel} 출발`))
   if (driving !== '자료 없음') trip.append(element('span', '', `편도 ${driving}`))
-  const directions = mapLink('카카오 차량 길찾기', journey.maps?.driving)
+  const directions = mapLink(journey.public_access ? '접근 지점 길찾기' : '카카오 차량 길찾기', journey.maps?.driving)
   if (directions) directions.className += ' departure-link'
   if (trip.children.length) summary.append(trip)
   if (directions) summary.append(directions)
@@ -213,7 +213,7 @@ function renderWeatherRecheck(plan) {
   button.addEventListener('click', async () => {
     if (button.disabled) return
     button.disabled = true
-    status.textContent = '같은 주차장과 관측 시간대의 예보를 확인하고 있어요.'
+    status.textContent = '같은 장소와 관측 시간대의 예보를 확인하고 있어요.'
     try {
       const response = await fetch('/api/recheck-weather', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ location, window, observe_at }) })
@@ -326,16 +326,19 @@ function renderSearch(search, expanded = false, selectedCoverage, parkingDisplay
     ['지역 예보', count(scope?.regions_checked)],
     ['예보를 확인한 지역', regions(scope?.forecast_regions)],
     ['하늘 조건이 유망한 지역', count(scope?.promising_regions)],
-    ['주차장을 검토한 지역', [count(scope?.parking_regions_checked), regions(scope?.parking_regions)].filter(Boolean).join(' · ') || null],
+    ['관측 후보를 검토한 지역', [count(scope?.parking_regions_checked), regions(scope?.parking_regions)].filter(Boolean).join(' · ') || null],
     ['주차장 후보', parkingSearch ? count(search.discovered_places) : null],
+    ['공개 관측 장소 후보', count(search.public_discovered_places)],
     ...(parkingDisplay?.checks ?? []),
     [parkingSearch ? '주차장 좌표 예보 검토' : '예보 검토 지점',
       count(parkingSearch ? search.point_forecast_places_checked ?? search.examined_places : search.examined_places)],
+    ['공개 관측 장소 좌표 예보 검토', count(search.public_point_forecasts_checked)],
     ['기상 조건에 맞는 후보', count(search.weather_qualified_places)],
     ['하늘과 시야의 근거', search.sky_evidence ? `${(search.sky_evidence.documented_dark_open_sky ?? 0) +
       (search.sky_evidence.promising_parking_sky ?? 0)}곳` : null],
     ['차량 경로 조회 시도', !parkingSearch && Number.isFinite(search.radius_meters) ? count(search.driving_routes_checked, '건') : null],
     [parkingSearch ? '야간 주차·관측 조건 통과' : '왕복 접근 조건 통과', count(search.round_trip_qualified_places)],
+    ['공개 장소 차량 접근·관측 조건 통과', count(search.public_access_qualified_places)],
     ['확보한 예보의 마지막 시각', !parkingSearch && search.forecast_checked_to ? dateTime(search.forecast_checked_to) : null],
     ['이후 확보한 참고 예보', !parkingSearch && search.followup_forecast_checked_to ? dateTime(search.followup_forecast_checked_to) : null],
     ['선택한 장소에서 확보한 예보', selectedCoverage?.length
@@ -368,7 +371,8 @@ function showObservation({ observation, answer }) {
   if (recheck?.place?.name && recheck.observing_night) {
     const day = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'short' })
       .format(new Date(recheck.observing_night + 'T00:00:00+09:00'))
-    showMessage('예보를 다시 확인할 밤', `${day} 밤 · ${recheck.place.name}\n${reason || ''}`, 'hold')
+    const parking = recheck.place.kind === 'public_view' ? ' · 주차 미확인' : ''
+    showMessage('예보를 다시 확인할 밤', `${day} 밤 · ${recheck.place.name}${parking}\n${reason || ''}`, 'hold')
     if (search) result.append(renderSearch(search, false, recheck.forecast_coverage, parkingDisplay))
     return
   }
@@ -390,35 +394,45 @@ function showObservation({ observation, answer }) {
 
   const hero = element('article', 'recommendation panel')
   const parkingOnly = plan.journey?.parking_only
-  hero.append(element('p', 'plan-status', plan.remote_alternative ? '출발 권역 밖 대안' : status === 'observe_today'
+  const publicAccess = plan.journey?.public_access
+  const carObservation = parkingOnly || publicAccess
+  hero.append(element('p', 'plan-status', publicAccess
+    ? `${plan.remote_alternative ? '원거리 대안 · ' : ''}차량 접근 가능 · 주차 미확인`
+    : plan.remote_alternative ? '원거리 대안' : status === 'observe_today'
     ? plan.journey?.parking_only ? '오늘 밤 관측 유망' : '오늘 밤 관측 가능'
     : '다음 관측 기회'))
-  const time = plan.journey?.parking_only && plan.window
+  const time = carObservation && plan.window
     ? windowLabel(plan.window.start_at, plan.window.end_at) : dateTime(plan.observe_at)
-  if (parkingOnly) hero.append(element('h2', 'place', plan.place.name), element('p', 'observe-at', time),
+  if (carObservation) hero.append(element('h2', 'place', plan.place.name), element('p', 'observe-at', time),
     renderDeparture(plan.journey, plan.exit_timing_note))
   else hero.append(element('h2', 'observe-at', time), element('p', 'place', plan.place.name))
   if (tonightReason) hero.append(element('p', 'reason', tonightReason))
   if (!plan.journey) hero.append(element('p', 'stay', '이 위치에서 관측 · 차량 이동 없음'))
-  if (parkingOnly && observation.parking_plan_coverage) {
+  if (publicAccess) {
+    hero.append(element('p', 'reason', '이 경로는 접근 지점까지예요. 주차할 수 있는 장소를 확인한 뒤 방문 여부를 결정하세요.'))
+    if (plan.short_window_note) hero.append(element('p', 'reason', plan.short_window_note))
+    const source = mapLink('공개 장소 이용 근거', plan.journey.night_access_sources?.site)
+    if (source) hero.append(source)
+  }
+  if (carObservation && observation.parking_plan_coverage) {
     hero.append(element('p', 'reason', observation.parking_plan_coverage))
   }
-  if (parkingOnly && observation.parking_trip_comparison) {
+  if (carObservation && observation.parking_trip_comparison) {
     hero.append(element('p', 'reason', observation.parking_trip_comparison))
   }
-  if (parkingOnly && plan.sky_quality) {
+  if (carObservation && plan.sky_quality) {
     const maxCloud = plan.conditions?.max_cloud_cover_pct
     const basis = plan.sky_quality.measurement ? '하늘 밝기 기록과 열린 시야 자료' : '주변 야간광과 열린 시야 자료'
     const sky = Number.isFinite(maxCloud) ? ` · 달은 지평선 아래 · 구름 최대 약 ${Math.round(maxCloud)}%로 예보` : ''
     hero.append(element('p', 'reason', `${basis}${sky}`))
   }
-  if (!parkingOnly && plan.sky_quality && plan.journey) {
+  if (!carObservation && plan.sky_quality && plan.journey) {
     hero.append(element('p', 'reason', '확인한 후보 중 차량과 주차 후 도보를 합친 편도 시간이 가장 짧아요.'))
     if (plan.nearby_reason) hero.append(element('p', 'reason', plan.nearby_reason))
   }
   if (plan.forecast_recheck_recommended) {
     hero.append(element('p', 'reason', '먼 날짜의 예보예요. 출발 전에 구름과 강수 조건을 다시 확인해 주세요.'))
-    if (parkingOnly && plan.forecast_coordinates && plan.window) hero.append(renderWeatherRecheck(plan))
+    if (carObservation && plan.forecast_coordinates && plan.window) hero.append(renderWeatherRecheck(plan))
   }
   const cards = element('div', 'conditions-grid')
   if (plan.sky_quality) cards.append(renderDarkSky(plan.sky_quality))
@@ -426,10 +440,12 @@ function showObservation({ observation, answer }) {
   if (plan.sky_targets?.primary?.name && !plan.sky_quality) cards.append(renderSky(plan.sky_targets))
 
   result.replaceChildren(hero)
-  if (parkingOnly) {
-    const route = renderJourney(plan.journey, plan.place)
-    if (plan.short_window_note) route.append(element('p', 'reason', plan.short_window_note))
-    result.append(route)
+  if (carObservation) {
+    if (parkingOnly) {
+      const route = renderJourney(plan.journey, plan.place)
+      if (plan.short_window_note) route.append(element('p', 'reason', plan.short_window_note))
+      result.append(route)
+    }
     if (plan.attire?.summary) {
       const attire = infoCard('옷차림')
       attire.append(element('p', '', plan.attire.summary))
@@ -443,18 +459,19 @@ function showObservation({ observation, answer }) {
         ? ' (조회 시점 교통 기준)' : ''
       const comparison = later.reason || (later.saved_driving_seconds > 0 &&
         `편도 ${later.saved_driving_display ?? approximateDrivingDuration(later.saved_driving_seconds)} 절약${traffic}`)
-      alternative.append(element('p', '', [windowLabel(later.window.start_at, later.window.end_at), later.place.name, comparison].filter(Boolean).join(' · ')))
+      alternative.append(element('p', '', [windowLabel(later.window.start_at, later.window.end_at), later.place.name,
+        later.parking_unverified && '주차 미확인', comparison].filter(Boolean).join(' · ')))
       result.append(alternative)
     }
   }
   if (cards.children.length) {
-    if (parkingOnly) {
+    if (carObservation) {
       const details = element('details', 'search panel')
       details.append(element('summary', '', '하늘과 시야 근거'), cards)
       result.append(details)
     } else result.append(cards)
   }
-  if (plan.journey && !parkingOnly) result.append(renderJourney(plan.journey, plan.place))
+  if (plan.journey && !carObservation) result.append(renderJourney(plan.journey, plan.place))
   if (plan.sky_quality && plan.sky_targets?.primary?.name && !plan.sky_highlights?.length) {
     const details = element('details', 'search panel')
     details.append(element('summary', '', '찾아볼 별과 행성'), renderSky(plan.sky_targets))

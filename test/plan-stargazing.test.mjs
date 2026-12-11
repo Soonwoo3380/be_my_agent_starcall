@@ -82,7 +82,7 @@ test('legacy mode inputs outside the car visit scope cannot start a search or re
     const reply = await client.callTool({ name, arguments: { ...args, origin: '강릉역', travel_mode: 'transit' } })
     assert.notEqual(reply.isError, true)
     assert.equal(reply.structuredContent.status, 'no_plan')
-    assert.match(reply.structuredContent.reason, /자동차로 주차장까지/)
+    assert.match(reply.structuredContent.reason, /자동차로 접근할 수 있는 별 관측 장소/)
     assert.equal(reply.structuredContent.plan, undefined)
     assert.deepEqual(reply.structuredContent.candidates ?? [], [])
     assert.doesNotMatch(reply.content[0].text, /60분|택시|출발하세요/)

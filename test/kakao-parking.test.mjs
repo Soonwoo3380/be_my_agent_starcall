@@ -11,6 +11,18 @@ const geometry = { accessible: true, bounds: { west: 127.982, south: 35.481, eas
   contains: place => place.lat === 35.48164 && place.lng === 127.98242 }
 const signal = new AbortController().signal
 
+test('the public inventory can include a roadside open viewpoint without requiring a Kakao parking pin', async () => {
+  const provider = createProviders()
+  const region = { id: parkingRegionId({ lat: 37.9970827, lng: 127.5263578 }) }
+  const broad = await provider.parkingCandidatesInRegion(region, signal, { includePublic: true })
+  const garden = broad.publicCandidates.find(candidate => candidate.publicView.id === 'public:gapyeong-starlight-garden')
+  assert.equal(garden.publicView.name, '가평 별빛정원')
+  assert.notEqual(garden.publicView.lng, garden.approach.lng)
+  assert.equal(garden.site.access.hours.always_open, true)
+  const strict = await provider.parkingCandidatesInRegion(region, signal, { includePublic: false })
+  assert.equal(strict.publicCandidates.length, 0)
+})
+
 test('a shared station approach can resolve an unqualified transfer station without picking the parking pin', async t => {
   const document = (name, address, x, y) => ({ place_name: name, road_address_name: address, x, y })
   const airport = document('검암역 공항철도', '인천 서해구 검바위로 26', '126.6736422', '37.5692528')

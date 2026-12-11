@@ -10,7 +10,7 @@ import { observationSky, skyTargets } from './sky-targets.mjs'
 import { observationAttire } from './observation-attire.mjs'
 import { moonlessObservationSlots } from './naked-eye-sky.mjs'
 import { observationAccess, observationRoundTripTimes } from './observation-access.mjs'
-import { parkingSkyEvidence, parkingVisitAccess } from './parking-observation.mjs'
+import { parkingSkyEvidence, parkingVisitAccess, publicApproachGeometry } from './parking-observation.mjs'
 import { baseForecastDays, extendedForecastDays, recheckForecastDays, completeWeatherRanges, forecastLimitKst, observationForecastWindow, restoreBaseWeather,
   usableWeatherCoverage } from './observation-horizon.mjs'
 import daeguCampusBoundary from '../data/knu-daegu-boundary.json' with { type: 'json' }
@@ -18,9 +18,12 @@ import daeguCampusBoundary from '../data/knu-daegu-boundary.json' with { type: '
 const koreaOffset = 9 * hourMs
 const minimumSlotMs = 15 * 60_000
 const meaningfulDriveSavingsSeconds = 15 * 60
+// Default recommendation display only. Route searches and user limits are independent.
+const defaultParkingRecommendationSeconds = 120 * 60
 const shortViewingWindowMs = 30 * 60_000
 const maxPlanningMs = 45_000
 const destinationLimit = 12
+const publicViewLimit = 4
 const regionalForecastLimit = 72
 const parkingRegionLimit = 12
 const routeLimit = 18
@@ -37,6 +40,7 @@ const clearSky = { maxCloud: 50, maxRainProbability: 30, minVisibility: 10_000 }
 const formatTime = ms => new Date(ms + koreaOffset).toISOString().slice(0, 19) + '+09:00'
 const observingNight = ms => formatTime(ms - 6 * hourMs).slice(0, 10)
 const pointKey = p => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`
+const destinationPoint = candidate => candidate.publicView ?? candidate.parking
 const inKorea = p => p.lat >= 33 && p.lat <= 38.7 && p.lng >= 124 && p.lng <= 132
 
 function approximateDriving(seconds) {
@@ -268,16 +272,17 @@ function markOriginCoverage(scope, reason) {
   if (!scope.gaps.includes(reason)) scope.gaps.push(reason)
 }
 
-async function collectPromisingRegions({ providers, origin, signal, slots, now, today, best, shared, coverage, search,
+async function collectPromisingRegions({ providers, origin, args, signal, slots, now, today, best, shared, coverage, search,
   gap, forecastDays, weatherBlockedOnly }) {
-  shared.regions ??= await providers.parkingRegions(origin, signal)
+  shared.regions ??= await providers.parkingRegions(origin, signal, { includePublic: args.require_verified_parking !== true })
   const regions = weatherBlockedOnly ? shared.regions.filter(region => shared.recheckRegions.has(region.id)) : shared.regions
   if (!regions.length) {
     if (!weatherBlockedOnly) gap('discovery_data_missing')
     return { promising: [], blocked: [] }
   }
   if (regions.length > regionalForecastLimit) gap('region_forecast_limit')
-  const sampled = regions.slice(0, regionalForecastLimit)
+  const originRegions = regions.filter(region => region.origin_area)
+  const sampled = [...originRegions, ...regions.filter(region => !region.origin_area)].slice(0, regionalForecastLimit)
   const [rows, regional] = await Promise.all([
     rowsFor(sampled, new Map(), async points => {
       const forecast = await providers.parkingRegionForecasts(points, forecastDays, signal)
@@ -286,9 +291,8 @@ async function collectPromisingRegions({ providers, origin, signal, slots, now, 
     providers.regionalData?.(sampled, now, { includeMap: false }) ?? [],
   ])
   const scope = search.discovery_scope
-  const originRegions = regions.filter(region => region.origin_area)
   if (originRegions.length) scope.origin_area = { forecast_regions: originRegions.length, forecast_regions_checked: 0,
-    promising_regions: 0, parking_regions_checked: 0, qualified_places: 0, gaps: [] }
+    promising_regions: 0, weather_blocked_regions: 0, parking_regions_checked: 0, qualified_places: 0, gaps: [] }
   const originScope = scope.origin_area
   if (originRegions.some(region => !sampled.includes(region))) markOriginCoverage(originScope, 'region_forecast_limit')
   const promising = [], blocked = []
@@ -320,7 +324,7 @@ async function collectPromisingRegions({ providers, origin, signal, slots, now, 
     // verification remain mandatory even for the first-ranked region.
     const reviewed = shared.regionalParkingHints.get(region.id)
     const candidates = (reviewed ?? region.publishedParking ?? []).filter(candidate => {
-      const result = shared.listingOutcomes.get(pointKey(candidate.parking))
+      const result = shared.listingOutcomes.get(pointKey(destinationPoint(candidate)))
       return !result || result.status === 'verified'
     })
     const evidenceRank = windows => candidates.some(candidate => hasVisitEvidence(candidate, windows, now)) ? 0 :
@@ -341,10 +345,12 @@ async function collectPromisingRegions({ providers, origin, signal, slots, now, 
       }
       const cloudy = weatherBlocked.length > 0
       const blockedWindows = cloudy ? weatherBlocked : moonBlocked
+      if (region.origin_area && cloudy) originScope.weather_blocked_regions++
       if (blockedWindows.length) blocked.push({ region, lightRank, evidenceRank: evidenceRank(blockedWindows), windows: blockedWindows, cloudy })
     }
   }
-  const bySky = (a, b) => a.lightRank - b.lightRank || Number(Boolean(b.region.publishedSite)) - Number(Boolean(a.region.publishedSite))
+  const documented = region => region.publishedSite || args.require_verified_parking !== true && region.publishedPublicView
+  const bySky = (a, b) => a.lightRank - b.lightRank || Number(Boolean(documented(b.region))) - Number(Boolean(documented(a.region)))
   promising.sort((a, b) => (best ? 0 : Number(b.watch.night === today) - Number(a.watch.night === today)) || a.evidenceRank - b.evidenceRank ||
     bySky(a, b) || orderSlots(a.watch, b.watch))
   blocked.sort((a, b) => a.evidenceRank - b.evidenceRank || bySky(a, b))
@@ -356,43 +362,51 @@ async function collectPromisingRegions({ providers, origin, signal, slots, now, 
 
 async function collectParkingOptions({ providers, origin, args, slots, now, departure, signal, search, gap, choices,
   forecastDays, shared, coverage, region, routeBudget, stats, isExcludedOrigin, collectWeatherBlocked, clock,
-  weatherBlockedOnly, regionalWindows }) {
-  if (!shared.discovery.has(region.id)) shared.discovery.set(region.id, providers.parkingCandidatesInRegion(region, signal))
+  weatherBlockedOnly, regionalWindows, earlierKey }) {
+  const includePublic = args.require_verified_parking !== true
+  if (!shared.discovery.has(region.id)) {
+    shared.discovery.set(region.id, providers.parkingCandidatesInRegion(region, signal, { includePublic }))
+  }
   const discovery = await shared.discovery.get(region.id)
+  const publicCandidates = includePublic ? discovery.publicCandidates ?? [] : []
   const scope = search.discovery_scope
-  if (discovery.available || discovery.candidates.length) {
+  if (discovery.available || discovery.candidates.length || publicCandidates.length) {
     scope.parking_regions_checked++
     if (region.origin_area) scope.origin_area.parking_regions_checked++
     if (!scope.parking_regions.includes(region.name)) scope.parking_regions.push(region.name)
   }
   if (!discovery.available) gap('discovery_data_missing')
   if (discovery.incomplete) gap('discovery_shortlist')
-  const byParking = new Map()
-  for (const candidate of discovery.candidates) {
-    const lot = candidate.parking
-    if (lot.kind !== 'parking' || !lot.url?.startsWith('https://') || isExcludedOrigin(lot)) continue
-    const key = pointKey(lot)
+  const byPoint = new Map()
+  for (const candidate of [...discovery.candidates, ...publicCandidates]) {
+    const point = destinationPoint(candidate)
+    if ((point.kind !== 'parking' && point.kind !== 'public_view') || !point.url?.startsWith('https://') || isExcludedOrigin(point)) continue
+    const key = pointKey(point)
     if (weatherBlockedOnly && !shared.weatherBlockedPlaces.has(key) && !shared.moonBlockedPlaces.has(key)) continue
-    if (!byParking.has(key) || !byParking.get(key).site?.same_site && candidate.site?.same_site) byParking.set(key, candidate)
+    if (!byPoint.has(key) || !byPoint.get(key).site?.same_site && candidate.site?.same_site) byPoint.set(key, candidate)
   }
-  const candidates = [...byParking.values()]
-  search.discovered_places += candidates.length
+  const candidates = [...byPoint.values()]
+  const publicCount = candidates.filter(candidate => candidate.publicView).length
+  search.discovered_places += candidates.length - publicCount
+  if (publicCount) search.public_discovered_places = (search.public_discovered_places ?? 0) + publicCount
   if (!candidates.length && discovery.available && !discovery.incomplete && !weatherBlockedOnly) {
     scope.regions_with_no_mapped_parking = (scope.regions_with_no_mapped_parking ?? 0) + 1
   }
   const withSite = candidates.filter(candidate => {
     if (candidate.site?.same_site) return true
-    const key = pointKey(candidate.parking)
+    const key = pointKey(destinationPoint(candidate))
     stats.skyEvidence.set(key, 'parking_view_unverified')
     noteParkingOutcome(stats, 'parking_view_unverified', key)
     gap('naked_eye_evidence_missing')
     return false
   })
   const prepared = withSite.flatMap(candidate => {
-    const geometry = candidate.geometry ?? providers.parkingGeometry?.(candidate.parking, now)
+    const geometry = candidate.publicView ? candidate.geometry ?? publicApproachGeometry(candidate.approach) :
+      candidate.geometry ?? providers.parkingGeometry?.(candidate.parking, now)
     if (!geometry?.accessible) {
-      noteParkingOutcome(stats, 'parking_geometry_missing', pointKey(candidate.parking))
-      gap('parking_geometry_missing')
+      const reason = candidate.publicView ? 'public_approach_unverified' : 'parking_geometry_missing'
+      noteParkingOutcome(stats, reason, pointKey(destinationPoint(candidate)))
+      gap(reason)
       return []
     }
     return [{ candidate, geometry }]
@@ -401,17 +415,24 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
     shared.regionalParkingHints.set(region.id, prepared.map(({ candidate, geometry }) => ({ ...candidate, geometry })))
   }
   if (!prepared.length) return
-  const regional = await providers.regionalData?.(prepared.map(({ candidate }) => candidate.parking), now, { includeMap: false }) ?? []
+  const regional = await providers.regionalData?.(prepared.map(({ candidate }) => destinationPoint(candidate)), now, { includeMap: false }) ?? []
   const ranked = prepared.map((item, i) => ({ ...item, regional: regional[i],
     visitEvidence: hasVisitEvidence({ ...item.candidate, geometry: item.geometry }, regionalWindows, now) })).sort((a, b) =>
+    Number(pointKey(destinationPoint(b.candidate)) === earlierKey) - Number(pointKey(destinationPoint(a.candidate)) === earlierKey) ||
     Number(b.visitEvidence) - Number(a.visitEvidence) ||
     Number((a.regional?.annual?.spatial_range?.high ?? 0) >= scorePolicy.brightRadiance) -
     Number((b.regional?.annual?.spatial_range?.high ?? 0) >= scorePolicy.brightRadiance))
-  if (ranked.length > destinationLimit) gap('destination_limit')
-  const lookedUp = await mapLimited(ranked.slice(0, destinationLimit), async item => {
-    const point = item.candidate.parking
+  const publicShortlist = ranked.filter(item => item.candidate.publicView).slice(0, publicViewLimit)
+  const parkingShortlist = ranked.filter(item => !item.candidate.publicView).slice(0, destinationLimit - publicShortlist.length)
+  const shortlist = ranked.filter(item => publicShortlist.includes(item) || parkingShortlist.includes(item))
+  if (ranked.length > shortlist.length) gap('destination_limit')
+  const lookedUp = await mapLimited(shortlist, async item => {
+    const point = destinationPoint(item.candidate)
     const key = pointKey(point)
     signal.throwIfAborted()
+    if (item.candidate.publicView) return { ...item, destination: point,
+      assessment: { destination_id: point.id, public_view: true, region_id: region.id,
+        forecast_days: forecastDays, forecast_status: 'not_checked', reasons: new Set() } }
     if (!shared.parkingChecks.has(key)) {
       if (shared.parkingChecks.size >= parkingLookupLimit) { gap('kakao_parking_limit'); return null }
       if (!providers.confirmKakaoParking) { gap('kakao_parking_unavailable'); return null }
@@ -429,7 +450,7 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
     const listing = await shared.parkingChecks.get(key)
     signal.throwIfAborted()
     if (listing?.status === 'verified' && listing.place?.id) {
-      const assessment = { kakao_place_id: listing.place.id, name: listing.place.name,
+      const assessment = { destination_id: listing.place.id, kakao_place_id: listing.place.id, name: listing.place.name, region_id: region.id,
         forecast_days: forecastDays, forecast_status: 'not_checked', reasons: new Set() }
       if (!shared.matchedParkingAssessments.has(key)) shared.matchedParkingAssessments.set(key, assessment)
       return { ...item, destination: { ...listing.place, kind: 'parking' }, assessment }
@@ -442,7 +463,7 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
   }, 2)
   const selected = lookedUp.filter(Boolean)
   if (!selected.length) return
-  const points = selected.map(row => row.candidate.parking)
+  const points = selected.map(row => destinationPoint(row.candidate))
   const rows = await rowsFor(points, stats.forecasts, async batch => {
     const options = { forecastDays, includeAttire: forecastDays !== recheckForecastDays }
     const result = await (providers.forecasts ? providers.forecasts(batch, signal, options) :
@@ -451,13 +472,14 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
   })
   const lightPoints = selected.flatMap(({ candidate, regional }, i) =>
     candidate.site?.same_site && !rows[i]?.nightlight && (!regional?.annual?.spatial_range ||
-      !observingEnvironment({ regional, now }).annual_eligible) ? [candidate.parking] : [])
+      !observingEnvironment({ regional, now }).annual_eligible) ? [destinationPoint(candidate)] : [])
   if (lightPoints.length && providers.screenLight) {
     await rowsFor(lightPoints, shared.lights, batch => providers.screenLight(batch, signal, now))
   }
   const maxDrivingSeconds = (args.max_travel_minutes ?? Infinity) * 60
   await mapLimited(selected, async ({ candidate, geometry, regional, destination, assessment }, i) => {
-    const point = candidate.parking
+    const point = destinationPoint(candidate)
+    const publicAccess = Boolean(candidate.publicView)
     const key = pointKey(point)
     shared.matchedParkingAssessments.set(key, assessment)
     const row = { ...rows[i], regional: regional ?? rows[i]?.regional, nightlight: rows[i]?.nightlight ?? shared.lights.get(key) }
@@ -468,21 +490,29 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
     const end = slots.at(-1).until
     const forecastMissing = !span || span.start > slots[0].from || span.end < end || assessed.counts.insufficient_data > 0
     assessment.forecast_status = forecastMissing ? 'incomplete' : 'checked'
-    if (span?.start <= end && span.end >= slots[0].from) shared.examinedParkingForecasts.add(key)
+    if (span?.start <= end && span.end >= slots[0].from) {
+      (publicAccess ? shared.examinedPublicForecasts : shared.examinedParkingForecasts).add(key)
+    }
     if (forecastMissing) gap('candidate_forecast_missing')
     const recordOutcome = reason => {
       assessment.reasons.add(reason)
       noteParkingOutcome(stats, reason, key)
     }
     if (assessed.suitable.length) search.weather_qualified_places++
-    if (candidate.site?.map_point) {
-      const [view] = await providers.regionalData([candidate.site.map_point], now)
+    if ((publicAccess || candidate.site?.map_point) && providers.regionalData) {
+      const [view] = await providers.regionalData([candidate.site.map_point ?? point], now)
       const mapped = view?.site?.mapped_public_24h_area
-      if (mapped && !view.site.published_day_access_area) candidate = { ...candidate, site: { ...candidate.site,
-        access: { source: mapped, hours: { checked_date_kst: geometry.checkedDate, always_open: true } } } }
+      const managedSite = view?.site?.published_day_access_area
+      if (publicAccess && managedSite) candidate = { ...candidate, managedSite }
+      const mapDate = Date.parse(view?.site?.osm_base_at)
+      if (!candidate.site.access && mapped && !managedSite && (!publicAccess || Number.isFinite(mapDate))) {
+        const checkedDate = publicAccess ? formatTime(mapDate).slice(0, 10) : geometry.checkedDate
+        candidate = { ...candidate, site: { ...candidate.site,
+          access: { source: mapped, hours: { checked_date_kst: checkedDate, always_open: true } } } }
+      }
     }
     const evidence = providers.nakedEyeEvidence?.(point)
-    const sky = parkingSkyEvidence(point, evidence, candidate.site, row, now, geometry)
+    const sky = parkingSkyEvidence(point, evidence, candidate.site, row, now, publicAccess ? undefined : geometry)
     stats.skyEvidence.set(key, sky.status)
     if (!candidate.site?.same_site || !['documented_dark_open_sky', 'promising_parking_sky'].includes(sky.status)) {
       recordOutcome(sky.status)
@@ -542,13 +572,14 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
     }
     async function checkRoute() {
       signal.throwIfAborted()
+      const accessPoint = publicAccess ? candidate.approach : destination
       if (!shared.routes.has(destination.id)) {
         if (shared.routes.size >= routeBudget) {
           gap('driving_route_limit')
           assessment.reasons.add('driving_route_limit')
           return
         }
-        shared.routes.set(destination.id, providers.route(origin, destination, signal, { fastest: true, includeStraightLine: false }))
+        shared.routes.set(destination.id, providers.route(origin, accessPoint, signal, { fastest: true, includeStraightLine: false }))
       }
       const route = await shared.routes.get(destination.id)
       signal.throwIfAborted()
@@ -558,9 +589,11 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
         recordOutcome('route_data_missing')
         return
       }
+      if (drive > defaultParkingRecommendationSeconds) shared.distantRouteIds.add(destination.id)
       if (!geometry.contains(route.road_endpoint)) {
-        gap('parking_route_unverified')
-        recordOutcome('parking_route_unverified')
+        const reason = publicAccess ? 'public_approach_unverified' : 'parking_route_unverified'
+        gap(reason)
+        recordOutcome(reason)
         return
       }
       if (drive > maxDrivingSeconds) {
@@ -601,20 +634,28 @@ async function collectParkingOptions({ providers, origin, args, slots, now, depa
         choices.push({ ...slot, point, destination, sky, skyline, tightDeparture, originArea: region.origin_area,
           parkingAccess: { candidate, geometry, arrival: arrive, from: slot.from },
           journey: { totalSeconds: drive, departure: depart, output: {
-          mode: 'car', parking_only: true, departure_at: formatTime(depart), driving_seconds: drive,
+          mode: 'car', departure_at: formatTime(depart), driving_seconds: drive,
           departure_user_specified: departure !== null, driving_display: approximateDriving(drive),
           ...(tightDeparture && { departure_is_latest_safe_minute: true }),
-          arrival_at: formatTime(arrive), parking_arrival_at: formatTime(arrive), observation_end_at: formatTime(slot.until),
-          parking_exit_at: formatTime(slot.until), parking_exit_basis: 'estimated_earliest_exit',
-          parking: { name: destination.name, lat: destination.lat, lng: destination.lng,
-            source: destination.url, kakao_place_id: destination.id },
+          arrival_at: formatTime(arrive), observation_end_at: formatTime(slot.until),
           ...(candidate.site.viewing_area && { viewing_area: candidate.site.viewing_area }),
-          maps: { driving: kakaoDriveLink(origin, destination), parking: destination.url,
-            return_driving: kakaoDriveLink(destination, origin) },
-          night_access_basis: 'verified_parking_and_onsite_viewing',
-          night_access_sources: { parking: candidate.access?.parking?.source ?? point.url, site: candidate.site.access.source,
-            ...(candidate.access?.entry && { entry: candidate.access.entry.source }),
-            ...(candidate.access?.exit && { exit: candidate.access.exit.source }) },
+          ...(publicAccess ? {
+            public_access: true, parking_status: 'unverified', access_point: accessPoint,
+            maps: { driving: kakaoDriveLink(origin, accessPoint) },
+            night_access_basis: 'verified_public_viewing',
+            night_access_sources: { site: candidate.site.access.source },
+          } : {
+            parking_only: true, parking_arrival_at: formatTime(arrive),
+            parking_exit_at: formatTime(slot.until), parking_exit_basis: 'estimated_earliest_exit',
+            parking: { name: destination.name, lat: destination.lat, lng: destination.lng,
+              source: destination.url, kakao_place_id: destination.id },
+            maps: { driving: kakaoDriveLink(origin, destination), parking: destination.url,
+              return_driving: kakaoDriveLink(destination, origin) },
+            night_access_basis: 'verified_parking_and_onsite_viewing',
+            night_access_sources: { parking: candidate.access?.parking?.source ?? point.url, site: candidate.site.access.source,
+              ...(candidate.access?.entry && { entry: candidate.access.entry.source }),
+              ...(candidate.access?.exit && { exit: candidate.access.exit.source }) },
+          }),
           ...(args.travel_mode === undefined && { reference_only: true }),
           traffic_basis: route.source?.valid_for_future_departure === true ? 'departure_forecast' : 'current_at_lookup',
           traffic_retrieved_at: route.source?.retrieved_at ?? null,
@@ -643,31 +684,58 @@ function registrationCounts(shared) {
     kakao_parking_unmatched: unmatched, kakao_parking_failed: failed }
 }
 
-function matchedParkingReview(shared) {
+function matchedParkingReview(shared, allowDistant) {
   // The registration lookup can be reused across forecast passes. Keep the
   // last assessment that actually reached a result for each mapped lot.
   const matches = new Map()
   for (const assessment of shared.matchedParkingAssessments.values()) {
-    const { kakao_place_id: id, qualified, reasons, ...fields } = assessment
+    if (assessment.public_view) continue
+    const { kakao_place_id: id, qualified, reasons, region_id: _, destination_id: _destination, ...fields } = assessment
+    if (!allowDistant && shared.distantRouteIds.has(id)) continue
     const previous = matches.get(id)
     if (previous && previous.forecast_days > fields.forecast_days) continue
     matches.set(id, { kakao_place_id: id, ...fields, route_lookup_attempted: shared.routes.has(id),
       reasons: qualified ? [] : [...reasons] })
   }
-  return { matched_parking_outcomes: [...matches.values()], point_forecast_places_checked: shared.examinedParkingForecasts.size }
+  return { matched_parking_outcomes: [...matches.values()], point_forecast_places_checked: shared.examinedParkingForecasts.size,
+    ...(shared.examinedPublicForecasts.size && { public_point_forecasts_checked: shared.examinedPublicForecasts.size }) }
+}
+
+function reportedParkingForecasts(byPlace, shared, allowDistant) {
+  if (!byPlace || allowDistant || !shared.distantRouteIds.size) return byPlace
+  return Object.fromEntries(Object.entries(byPlace).filter(([key]) =>
+    !shared.distantRouteIds.has(shared.matchedParkingAssessments.get(key)?.destination_id)))
+}
+
+function qualifiedParkingAndPublic(places) {
+  const parking = new Set(), publicViews = new Set()
+  for (const place of places) (place.kind === 'public_view' ? publicViews : parking).add(place.id)
+  return { round_trip_qualified_places: parking.size,
+    ...(publicViews.size && { public_access_qualified_places: publicViews.size }) }
 }
 
 async function collectRegionalParkingOptions(params) {
-  const { gap, choices, collectWeatherBlocked, search } = params
+  const { gap, choices, collectWeatherBlocked, search, shared, earlierPlan } = params
   const { promising, blocked } = await collectPromisingRegions(params)
-  if (promising.length > parkingRegionLimit) gap('parking_region_limit')
+  const earlierKey = earlierPlan && pointKey(earlierPlan.forecast_coordinates)
+  const earlierRegionId = earlierKey && shared.matchedParkingAssessments.get(earlierKey)?.region_id
+  const earlierRegion = earlierRegionId && shared.regions.find(region => region.id === earlierRegionId)
+  // Recheck the exact weather of an already verified lot, even if the wider
+  // regional forecast would drop it or use up the shortlist before it.
+  const earlierEntry = earlierRegion && (promising.find(entry => entry.region.id === earlierRegionId) ?? {
+    region: earlierRegion,
+    windows: [{ from: Date.parse(earlierPlan.window.start_at), until: Date.parse(earlierPlan.window.end_at) }],
+  })
   const coverage = search.discovery_scope.origin_area
-  const near = promising.filter(entry => entry.region.origin_area)
-  const shortlisted = [...near, ...promising.filter(entry => !entry.region.origin_area)].slice(0, parkingRegionLimit)
-  const deferred = promising.filter(entry => !shortlisted.includes(entry))
+  const other = promising.filter(entry => entry.region.id !== earlierRegionId)
+  const near = other.filter(entry => entry.region.origin_area)
+  const shortlist = [...(earlierEntry ? [earlierEntry] : []), ...near, ...other.filter(entry => !entry.region.origin_area)]
+  const shortlisted = shortlist.slice(0, parkingRegionLimit)
+  const deferred = shortlist.slice(parkingRegionLimit)
+  if (deferred.length) gap('parking_region_limit')
   if (deferred.some(entry => entry.region.origin_area)) markOriginCoverage(coverage, 'parking_region_limit')
   function checkRegion({ region, windows }) {
-    return collectParkingOptions({ ...params, region, regionalWindows: windows, gap: reason => {
+    return collectParkingOptions({ ...params, region, regionalWindows: windows, earlierKey, gap: reason => {
       gap(reason)
       if (region.origin_area) markOriginCoverage(coverage, reason)
     } })
@@ -676,7 +744,7 @@ async function collectRegionalParkingOptions(params) {
     let next = entry
     // Most of the budget stays with tonight. If those visits did not pan
     // out, the final slot can check a documented alternative on a later night.
-    if (!params.best && !entry.region.origin_area && i === parkingRegionLimit - 1 && entry.watch.night === params.today &&
+    if (!params.best && !entry.region.origin_area && i === parkingRegionLimit - 1 && entry.watch?.night === params.today &&
         entry.evidenceRank > 0 && !choices.length) {
       next = deferred.find(item => item.evidenceRank === 0 || item.laterVisitEvidence) ?? entry
     }
@@ -686,8 +754,9 @@ async function collectRegionalParkingOptions(params) {
   // reference after the seven-day visit search has returned no usable plan.
   if (collectWeatherBlocked && !choices.length) {
     const remaining = parkingRegionLimit - shortlisted.length
-    if (blocked.length > remaining) gap('parking_region_limit')
-    for (const entry of blocked.slice(0, remaining)) await checkRegion(entry)
+    const uncheckedBlocked = blocked.filter(entry => entry.region.id !== earlierRegionId)
+    if (uncheckedBlocked.length > remaining) gap('parking_region_limit')
+    for (const entry of uncheckedBlocked.slice(0, remaining)) await checkRegion(entry)
   }
 }
 
@@ -886,7 +955,7 @@ async function collectDrivingOptions({ providers, origin, args, slots, now, depa
   signal.throwIfAborted()
 }
 
-export const carVisitScope = '별부름은 자동차로 주차장까지 가서 별을 보는 방문 계획만 안내해요.'
+export const carVisitScope = '별부름은 자동차로 접근할 수 있는 별 관측 장소를 안내해요.'
 
 export function createObservationPlanner({ providers, clock, parseInstant }) {
   return async function planObservation(args, parent) {
@@ -895,6 +964,7 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
     const signal = parent ? AbortSignal.any([deadline, parent]) : deadline
     const base = { timezone: 'Asia/Seoul', evaluated_at: new Date(now).toISOString() }
     const useDarkSky = args.viewing_goal === 'naked_eye_sky'
+    const allowDistant = args.allow_distant === true
     if (args.travel_mode === 'transit' || (useDarkSky && args.travel_mode && args.travel_mode !== 'car')) {
       return { ...base, status: 'no_plan', reason: carVisitScope }
     }
@@ -946,9 +1016,9 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
     const directExtended = useDarkSky && start > horizon.extensionLimit && start <= extensionLimit
     const mayExtend = initialDays === baseForecastDays && requestedEnd > forecastLimitKst(now, baseForecastDays)
     const shared = { routes: new Map(), parkingChecks: new Map(), listingOutcomes: new Map(), regionalParkingHints: new Map(),
-      matchedParkingAssessments: new Map(), examinedParkingForecasts: new Set(),
+      matchedParkingAssessments: new Map(), examinedParkingForecasts: new Set(), examinedPublicForecasts: new Set(),
       comparedVisitRanges: new Map(), latestForecast: -Infinity,
-      overLimit: new Set(), discovery: new Map(), baseWeather: new Map(),
+      overLimit: new Set(), distantRouteIds: new Set(), discovery: new Map(), baseWeather: new Map(),
       regionalBaseWeather: new Map(), recheckRegions: new Set(), lights: new Map(), weatherBlockedPlaces: new Set(), moonBlockedPlaces: new Set() }
     async function evaluate(forecastDays, earlier) {
       const forecastLimit = forecastLimitKst(now, forecastDays)
@@ -962,6 +1032,7 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
         forecast_horizon_end: formatTime(forecastLimit), forecast_days: forecastDays, examined_slots: slots.length,
         examined_places: 0, driving_routes_checked: 0, incomplete: false, gaps: [],
         ...(excludeOrigin && { exclude_origin: true }), ...(useDarkSky && { viewing_goal: args.viewing_goal, parking_only: true,
+          ...(!allowDistant && { default_recommendation_max_driving_minutes: defaultParkingRecommendationSeconds / 60 }),
           ...registrationCounts(shared), compared_ranges: [], forecast_available_to: null,
           discovery_scope: { regions_checked: 0, promising_regions: 0, parking_regions_checked: 0,
             forecast_regions: [], parking_regions: [] } }) }
@@ -1014,7 +1085,8 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
             if (useDarkSky) {
               await collectRegionalParkingOptions({ providers, origin, args, slots, now, departure, signal, search, gap, choices,
                 forecastDays, shared, coverage, routeBudget: forecastRouteBudget, stats, isExcludedOrigin,
-                collectWeatherBlocked, clock, today, best, weatherBlockedOnly: recheckOnly && !directExtended })
+                collectWeatherBlocked, clock, today, best, earlierPlan: earlier?.plan,
+                weatherBlockedOnly: recheckOnly && !directExtended })
             } else {
               const limit = Math.min(args.search_radius_km ?? args.max_travel_minutes ?? 80, 80) * 1000
               const radii = nearby ? [...new Set(nearbyRadii.map(radius => Math.min(radius, limit)))] : [limit]
@@ -1039,14 +1111,14 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
       }
       if (shared.overLimit.size) search.driving_routes_over_limit = shared.overLimit.size
       if (useDarkSky) {
-        Object.assign(search, registrationCounts(shared), matchedParkingReview(shared))
+        Object.assign(search, registrationCounts(shared), matchedParkingReview(shared, allowDistant))
         search.compared_ranges = comparedRanges(coverage.compared)
         shared.latestForecast = Math.max(shared.latestForecast, coverage.through)
         search.forecast_available_to = Number.isFinite(shared.latestForecast) ? formatTime(shared.latestForecast) : null
-        search.round_trip_qualified_places = new Set(choices.map(slot => slot.destination.id)).size
+        Object.assign(search, qualifiedParkingAndPublic(choices.map(slot => slot.destination)))
         search.closed_round_trip_places = stats.closedTrips.size
         if (!nearby && canDrive) search.driving_limit_qualified_places = stats.driveAccepted.size
-        search.forecast_coverage = coverage.byPlace
+        search.forecast_coverage = reportedParkingForecasts(coverage.byPlace, shared, allowDistant)
         if (!recheckOnly && shared.weatherBlockedPlaces.size) search.weather_blocked_access_places = shared.weatherBlockedPlaces.size
         if (!recheckOnly && shared.moonBlockedPlaces.size) search.moon_blocked_access_places = shared.moonBlockedPlaces.size
         search.sky_evidence = {}
@@ -1069,11 +1141,18 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
           markOriginCoverage(originCoverage, 'search_deadline')
         }
       }
-      const parkingDecision = useDarkSky ? chooseParkingVisit(ranked, best ? null : today) : null
+      const recommendable = useDarkSky && !allowDistant
+        ? ranked.filter(slot => slot.journey.totalSeconds <= defaultParkingRecommendationSeconds)
+        : ranked
+      if (recommendable.length < ranked.length) {
+        search.distant_qualified_places = new Set(ranked.filter(slot =>
+          slot.journey.totalSeconds > defaultParkingRecommendationSeconds).map(slot => slot.destination.id)).size
+      }
+      const parkingDecision = useDarkSky ? chooseParkingVisit(recommendable, best ? null : today) : null
       const chosen = useDarkSky ? parkingDecision.slot : (!best && earlyPlan?.at >= completedAt && earlyPlan) || (nearby
         ? selectNearbyPlan(ranked, args.timing_preference === 'today_first' ? today : null)
         : selectTravelPlan(ranked, today, best))
-      if (earlier?.plan?.sky_quality && search.gaps.includes('search_deadline')) {
+      if (earlier?.plan?.sky_quality) {
         const { plan } = earlier
         const { place, window, sky_quality: sky, forecast_coordinates: assessmentPoint = place } = plan
         const from = Date.parse(window.start_at), until = Date.parse(window.end_at), at = Date.parse(plan.observe_at)
@@ -1082,15 +1161,19 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
         const latest = stats.conditions.get(key) ?? stats.forecasts.get(key)
         const refreshed = latest && assessSite(assessmentPoint, latest, [{ from, until, at, night: plan.observing_night }], now, sky)
         const earlierTravel = plan.journey ? plan.journey.driving_seconds : 0
-        const preferEarlier = !chosen || (!best && (plan.observing_night === today) !== (chosen.night === today)
-          ? plan.observing_night === today : earlierTravel < (chosen.journey?.totalSeconds ?? 0))
-        const closerPlan = chosen?.journey && plan.remote_alternative &&
-          earlierTravel - chosen.journey.totalSeconds >= meaningfulDriveSavingsSeconds
-        if (preferEarlier && !closerPlan && departureAt >= completedAt && (!refreshed || refreshed.suitable.length)) {
-          return { ...earlier, search: { ...earlier.search, incomplete: true, driving_routes_checked: shared.routes.size,
-            ...registrationCounts(shared), ...matchedParkingReview(shared),
+        const chosenTravel = chosen?.journey.totalSeconds
+        const preferEarlier = !chosen || earlierTravel < chosenTravel || earlierTravel === chosenTravel &&
+          !best && plan.observing_night === today && chosen.night !== today
+        if (preferEarlier && departureAt >= completedAt && (!refreshed || refreshed.suitable.length)) {
+          const lastCompletedSearch = search.gaps.includes('search_deadline') ? earlier.search : search
+          const gaps = [...new Set([...earlier.search.gaps, ...search.gaps])]
+          return { ...earlier, search: { ...lastCompletedSearch, incomplete: gaps.length > 0, gaps,
+            ...(plan.journey?.public_access && { parking_only: false, public_access: true }),
+            ...qualifiedParkingAndPublic([place, ...ranked.map(slot => slot.destination)]), driving_routes_checked: shared.routes.size,
+            ...registrationCounts(shared), ...matchedParkingReview(shared, allowDistant),
             compared_ranges: search.compared_ranges, forecast_available_to: search.forecast_available_to,
-            gaps: [...new Set([...earlier.search.gaps, ...search.gaps])] } }
+            forecast_coverage: reportedParkingForecasts({ ...earlier.search.forecast_coverage, ...coverage.byPlace }, shared, allowDistant),
+          } }
         }
       }
       if (!chosen && directExtended) return { ...result, status: 'no_plan',
@@ -1104,13 +1187,17 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
         recheck: { place: chosen.destination, observing_night: chosen.night,
           forecast_coverage: coverage.byPlace[pointKey(chosen.point)] } }
       const nearbyReason = nearby && !useDarkSky && chosen.journey ? nearbyPlanReason(chosen, origin, search, stats) : null
-      const parkingNotes = useDarkSky ? parkingDecisionNotes(chosen, ranked, best ? null : today, now) : {}
+      const parkingNotes = useDarkSky ? parkingDecisionNotes(chosen, recommendable, best ? null : today, now) : {}
       const sky = useDarkSky ? observationSky(chosen.point, chosen.at, chosen.skyline) : { sky_targets: chosen.targets }
       const attire = useDarkSky && observationAttire(stats.conditions.get(pointKey(chosen.point))?.weather?.value,
-        chosen.journey.output.parking_arrival_at, chosen.from, chosen.until)
+        chosen.journey.output.arrival_at, chosen.from, chosen.until)
+      if (chosen.journey?.output.public_access) {
+        search.parking_only = false
+        search.public_access = true
+      }
       return { ...result, status: chosen.night === today ? 'observe_today' : 'observe_later',
-        ...(chosen.night !== today && (!useDarkSky || !best && slots.some(slot => slot.night === today) && !ranked.some(slot => slot.night === today)) && { tonight_reason: useDarkSky ?
-          '오늘 밤은 확인한 범위에서 별이 많은 하늘과 야간 접근 조건을 함께 충족한 계획을 찾지 못했어요.' : nearby && chosen.journey &&
+        ...(chosen.night !== today && (!useDarkSky || !best && slots.some(slot => slot.night === today) && !recommendable.some(slot => slot.night === today)) && { tonight_reason: useDarkSky ?
+          '오늘 밤은 이번 탐색에서 가까운 방문 계획을 확정하지 못했어요.' : nearby && chosen.journey &&
           withSkyTargets(ranked.filter(slot => slot.night === today)) ?
           '오늘도 가능한 후보가 있었어요. 이동 시간이 짧은 관측지에서 관측하기 좋은 시각을 골랐어요.' :
           tonightReason(local, slots, today, search, ranked) }),
@@ -1121,7 +1208,7 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
           ...(useDarkSky && { sky_quality: summarizedSkyQuality(chosen),
             forecast_coordinates: { lat: chosen.point.lat, lng: chosen.point.lng },
             forecast_coverage: coverage.byPlace[pointKey(chosen.point)] }),
-          ...(chosen.originArea === false && !originCoverage?.qualified_places && { remote_alternative: true }),
+          ...(useDarkSky && chosen.journey.totalSeconds > defaultParkingRecommendationSeconds && { remote_alternative: true }),
           ...(parkingDecision?.todayComparison && { today_trip_comparison: parkingDecision.todayComparison }),
           ...(chosen.at > forecastLimitKst(now, baseForecastDays) && { forecast_recheck_recommended: true }),
           ...(chosen.journey ? { journey: chosen.journey.output } : {}),
@@ -1141,22 +1228,21 @@ export function createObservationPlanner({ providers, clock, parseInstant }) {
       return initial
     }
     let weekly = initial
-    const originAreaIncomplete = initial.search.discovery_scope?.origin_area?.gaps?.length &&
-      initial.search.round_trip_qualified_places === 1
-    if (mayExtend && !signal.aborted && (initial.status === 'no_plan' || initial.status === 'observe_later' ||
-        initial.plan?.remote_alternative || originAreaIncomplete || best) &&
-        shared.regions?.length) {
+    if (mayExtend && !signal.aborted && shared.regions?.length) {
       shared.weatherBlockedPlaces.clear()
       shared.moonBlockedPlaces.clear()
       weekly = await evaluate(extendedForecastDays, initial)
     }
     if (!signal.aborted && weekly.search.forecast_days === extendedForecastDays && requestedEnd > horizon.extensionLimit &&
-        weekly.status === 'no_plan' && (shared.weatherBlockedPlaces.size || shared.moonBlockedPlaces.size)) {
+        weekly.status === 'no_plan' && !weekly.search.distant_qualified_places &&
+        (shared.weatherBlockedPlaces.size || shared.moonBlockedPlaces.size)) {
       shared.baseWeather.clear()
       const recheck = await evaluate(recheckForecastDays)
       if (recheck.recheck) return recheck
       const gaps = [...new Set([...weekly.search.gaps, ...recheck.search.gaps])]
-      const extended = { ...weekly.search, gaps, incomplete: gaps.length > 0, ...registrationCounts(shared), ...matchedParkingReview(shared),
+      const extended = { ...weekly.search, gaps, incomplete: gaps.length > 0, ...registrationCounts(shared),
+        ...matchedParkingReview(shared, allowDistant),
+        forecast_coverage: reportedParkingForecasts(weekly.search.forecast_coverage, shared, allowDistant),
         forecast_available_to: recheck.search.forecast_available_to ?? weekly.search.forecast_available_to,
         followup_forecast_checked_to: recheck.search.forecast_checked_to,
         followup_compared_ranges: recheck.search.compared_ranges,
@@ -1185,22 +1271,24 @@ function selectNearbyPlan(ranked, preferredNight) {
 }
 
 function selectNakedEyePlan(options, preferredNight) {
-  const preferred = options.filter(slot => slot.night === preferredNight)
-  const travelSeconds = slot => slot.journey?.totalSeconds ?? 0
-  return (preferred.length ? preferred : [...options]).sort((a, b) =>
-    travelSeconds(a) - travelSeconds(b) || Number(b.tightDeparture === false) - Number(a.tightDeparture === false) ||
+  return [...options].sort((a, b) =>
+    a.journey.totalSeconds - b.journey.totalSeconds ||
+    Number(Boolean(b.journey.output.parking_only)) - Number(Boolean(a.journey.output.parking_only)) ||
+    Number(b.night === preferredNight) - Number(a.night === preferredNight) ||
+    Number(b.tightDeparture === false) - Number(a.tightDeparture === false) ||
     a.maxCloud - b.maxCloud || a.maxRain - b.maxRain ||
     b.current.visibility - a.current.visibility || a.at - b.at || pointKey(a.point).localeCompare(pointKey(b.point)))[0]
 }
 
 function chooseParkingVisit(options, preferredNight) {
-  const today = selectNakedEyePlan(options, preferredNight)
-  if (today?.night !== preferredNight || today.originArea !== false) return { slot: today }
-  const later = selectNakedEyePlan(options.filter(slot => slot.night > preferredNight &&
-    today.journey.totalSeconds - slot.journey.totalSeconds >= meaningfulDriveSavingsSeconds), null)
-  if (!later) return { slot: today }
-  const saved = today.journey.totalSeconds - later.journey.totalSeconds
-  return { slot: later, todayComparison: { place: today.destination, window: {
+  const slot = selectNakedEyePlan(options, preferredNight)
+  if (!slot || !preferredNight || slot.night === preferredNight) return { slot }
+  const today = selectNakedEyePlan(options.filter(option => option.night === preferredNight), null)
+  if (!today) return { slot }
+  const saved = today.journey.totalSeconds - slot.journey.totalSeconds
+  if (saved < meaningfulDriveSavingsSeconds) return { slot }
+  return { slot, todayComparison: { place: today.destination,
+  ...(today.journey.output.public_access && { parking_unverified: true }), window: {
     start_at: formatTime(today.from), end_at: formatTime(today.until),
   }, driving_seconds: today.journey.totalSeconds, driving_display: approximateDriving(today.journey.totalSeconds),
   saved_driving_seconds: saved, saved_driving_display: approximateDriving(saved) } }
@@ -1213,20 +1301,17 @@ function parkingDecisionNotes(chosen, verified, preferredNight, now) {
   const drive = chosen.journey.totalSeconds
   if (chosen.night === preferredNight) {
     const laterOptions = verified.filter(slot => slot.night > preferredNight)
-    const shorter = selectNakedEyePlan(laterOptions.filter(slot =>
-      drive - slot.journey.totalSeconds >= meaningfulDriveSavingsSeconds), null)
-    const clearer = shorter ? null : selectNakedEyePlan(laterOptions.filter(slot =>
+    const clearer = selectNakedEyePlan(laterOptions.filter(slot =>
       slot.journey.totalSeconds <= drive && chosen.maxCloud - slot.maxCloud >= 15), null)
-    const later = shorter ?? clearer
-    if (later) notes.wait_alternative = {
-      place: later.destination,
-      observing_night: later.night,
-      window: { start_at: formatTime(later.from), end_at: formatTime(later.until) },
-      driving_seconds: later.journey.totalSeconds,
-      saved_driving_seconds: drive - later.journey.totalSeconds,
-      ...(shorter && { saved_driving_display: approximateDriving(drive - later.journey.totalSeconds) }),
-      ...(clearer && { reason: `최대 구름량이 약 ${Math.round(chosen.maxCloud - later.maxCloud)}%p 낮게 예보됐어요` }),
-      traffic_basis: later.journey.output.traffic_basis,
+    if (clearer) notes.wait_alternative = {
+      place: clearer.destination,
+      observing_night: clearer.night,
+      window: { start_at: formatTime(clearer.from), end_at: formatTime(clearer.until) },
+      driving_seconds: clearer.journey.totalSeconds,
+      saved_driving_seconds: drive - clearer.journey.totalSeconds,
+      ...(clearer.journey.output.public_access && { parking_unverified: true }),
+      reason: `최대 구름량이 약 ${Math.round(chosen.maxCloud - clearer.maxCloud)}%p 낮게 예보됐어요`,
+      traffic_basis: clearer.journey.output.traffic_basis,
     }
   }
   const windowMs = chosen.until - chosen.from
@@ -1237,7 +1322,8 @@ function parkingDecisionNotes(chosen, verified, preferredNight, now) {
       chosen.parkingAccess.arrival + minimumSlotMs >= chosen.from + windowMs / 2) {
     notes.short_window_note = '관측 구간이 짧아 출발이 늦어지면 볼 수 있는 시간이 크게 줄 수 있어요.'
   }
-  if (parkingVisitAccess({ ...chosen.parkingAccess, until: chosen.until + minimumSlotMs, now }) === 'closed') {
+  if (chosen.journey.output.parking_only &&
+      parkingVisitAccess({ ...chosen.parkingAccess, until: chosen.until + minimumSlotMs, now }) === 'closed') {
     notes.exit_timing_note = '야간 이용 가능 시간에 맞춰 안내한 관측 종료 시각에 출차하세요.'
   }
   return notes
@@ -1278,6 +1364,7 @@ function nakedEyeHoldReason(search) {
     ['search_deadline', '전체 처리 시간'],
   ].filter(([key]) => search.gaps.includes(key)).map(([, label]) => label)
   const outcomes = search.parking_candidate_outcomes ?? {}
+  const placeLabel = search.public_discovered_places ? '관측 후보' : '주차장'
   const findings = [
     outcomes.driving_limit && `차량 경로를 확인한 ${outcomes.driving_limit}곳은 주행 한도 ${search.max_travel_minutes}분을 초과했어요.`,
     outcomes.arrival_too_late && (search.departure_user_specified ?
@@ -1288,12 +1375,13 @@ function nakedEyeHoldReason(search) {
     outcomes.kakao_parking_ambiguous && `검토한 ${outcomes.kakao_parking_ambiguous}곳은 카카오맵에 여러 주차장 핀이 있어 같은 주차장을 특정하지 못했어요.`,
     outcomes.night_access_closed && `시야 근거가 있는 ${outcomes.night_access_closed}곳에서는 검토한 관측 시간이 야간 이용·진입·출차 가능 시간과 맞지 않았어요.`,
     outcomes.parking_route_unverified && `시야 근거가 있는 ${outcomes.parking_route_unverified}곳은 차량 경로가 주차장 안까지 이어지는지 확인하지 못했어요.`,
+    outcomes.public_approach_unverified && `공개 관측 후보 ${outcomes.public_approach_unverified}곳의 차량 접근 지점을 확인하지 못했어요.`,
     outcomes.route_data_missing && `시야 근거가 있는 ${outcomes.route_data_missing}곳은 차량 경로를 조회하지 못했어요.`,
     outcomes.night_access_unverified && `시야 근거가 있는 ${outcomes.night_access_unverified}곳은 관측 시간의 야간 진입·출차나 현장 이용 여부를 확인하지 못했어요.`,
-    outcomes.parking_weather_unfavorable && `주차장 ${outcomes.parking_weather_unfavorable}곳은 해당 좌표의 구름·강수·시정 예보가 관측 조건에 맞지 않았어요.`,
+    outcomes.parking_weather_unfavorable && `${placeLabel} ${outcomes.parking_weather_unfavorable}곳은 해당 좌표의 구름·강수·시정 예보가 관측 조건에 맞지 않았어요.`,
     outcomes.forecast_missing && `시야 근거가 있는 ${outcomes.forecast_missing}곳은 관측 시간대의 기상 예보가 부족했어요.`,
     outcomes.sky_view_obstructed && `하늘이 가려지는 근거가 있는 주차장 ${outcomes.sky_view_obstructed}곳은 제외했어요.`,
-    outcomes.parking_light_bright && `주차장 ${outcomes.parking_light_bright}곳은 야간광 자료가 관측 조건에 맞지 않았어요.`,
+    outcomes.parking_light_bright && `${placeLabel} ${outcomes.parking_light_bright}곳은 야간광 자료가 관측 조건에 맞지 않았어요.`,
     outcomes.parking_geometry_missing && `주차장 ${outcomes.parking_geometry_missing}곳은 주차 구역의 경계를 확인하지 못했어요.`,
   ].filter(Boolean)
   const scope = search.discovery_scope
@@ -1304,14 +1392,23 @@ function nakedEyeHoldReason(search) {
     !scope.promising_regions ? '검토한 시간대에서 맨눈 관측에 적합한 밤하늘 조건을 확인하지 못했어요.' : null
   const siteReason = outcomes.parking_view_unverified ?
     `주차장 ${outcomes.parking_view_unverified}곳은 같은 부지에서 하늘이 트여 있고 어두운지 확인할 근거가 부족했어요.` :
-    scope.regions_with_no_mapped_parking > 0 && !search.discovered_places ? '검토한 지역의 지도 데이터에서 주차장을 찾지 못했어요.' : null
+    scope.regions_with_no_mapped_parking > 0 && !search.discovered_places && !search.public_discovered_places
+      ? '검토한 지역의 지도 데이터에서 주차장을 찾지 못했어요.' : null
   const details = [...findings,
     search.weather_blocked_access_places && '야간 이용을 확인한 구간 중 예보가 관측 조건에 맞지 않는 시간이 있었어요.',
     search.moon_blocked_access_places && '야간 이용을 확인한 구간 중 달빛 조건에 맞지 않는 시간이 있었어요.',
   ].filter(Boolean).slice(0, 2).join(' ')
-  if (limitStages.length) {
-    const incomplete = `조회 한도에 걸려 탐색을 마치지 못했어요. 미완료 단계는 ${limitStages.join('·')}입니다.`
-    const siteGap = search.gaps.includes('naked_eye_evidence_missing') && '검토한 주차장에서 바로 별을 볼 수 있는 시야와 어두움의 근거가 부족했어요.'
+  const incomplete = limitStages.length &&
+    `조회 한도에 걸려 탐색을 마치지 못했어요. 미완료 단계는 ${limitStages.join('·')}입니다.`
+  const siteGap = search.gaps.includes('naked_eye_evidence_missing') &&
+    '검토한 주차장에서 바로 별을 볼 수 있는 시야와 어두움의 근거가 부족했어요.'
+  if (search.distant_qualified_places) {
+    const distant = `관측과 접근 조건을 확인한 ${placeLabel}은 기본 추천 범위인 편도 ${search.default_recommendation_max_driving_minutes}분을 넘었어요.`
+    const localWeather = scope.origin_area?.weather_blocked_regions && !scope.origin_area.promising_regions &&
+      '출발 권역에서 확인한 지역 예보가 관측 조건에 맞지 않았어요.'
+    return [distant, incomplete, details || localWeather || regionalReason || siteReason || siteGap].filter(Boolean).join(' ')
+  }
+  if (incomplete) {
     return `${incomplete} ${details || regionalReason || siteReason || siteGap || '확인한 후보 중 관측 조건과 야간 이용을 함께 충족한 주차장을 찾지 못했어요.'}`
   }
   if (search.driving_routes_checked > 0 && search.driving_routes_over_limit === search.driving_routes_checked &&
@@ -1319,20 +1416,24 @@ function nakedEyeHoldReason(search) {
     return `확인한 후보의 차량 경로가 모두 주행 한도 ${search.max_travel_minutes}분을 초과했어요.`
   }
   if (findings.length) return details
+  const nightPlace = search.public_discovered_places ? '관측 장소가' : '주차장이'
   if (search.weather_blocked_access_places) {
     const overLimit = search.driving_routes_over_limit
       ? ` 일부 후보는 주행 한도 ${search.max_travel_minutes}분도 초과했어요.` : ''
-    return `밤에 이용할 수 있는 주차장이 있었지만, 확인한 예보에서 방문할 만한 관측 시간대를 찾지 못했어요.${overLimit}`
+    return `밤에 이용할 수 있는 ${nightPlace} 있었지만, 확인한 예보에서 방문할 만한 관측 시간대를 찾지 못했어요.${overLimit}`
   }
-  if (search.moon_blocked_access_places) return '밤에 이용할 수 있는 주차장이 있었지만, 달빛이 적은 관측 시간을 확인하지 못했어요.'
+  if (search.moon_blocked_access_places) {
+    return `밤에 이용할 수 있는 ${nightPlace} 있었지만, 달빛이 적은 관측 시간을 확인하지 못했어요.`
+  }
   if (search.gaps.includes('route_data_missing') && search.weather_qualified_places) {
     return '조건이 맞는 시간이 있었지만, 관측 후보의 실제 주차장까지 이어지는 차량 경로를 확인하지 못했어요.'
   }
-  if (!search.discovered_places) return search.gaps.includes('discovery_data_missing')
+  if (!search.discovered_places && !search.public_discovered_places) return search.gaps.includes('discovery_data_missing')
     ? '관측 지역이나 실제 주차장을 확인할 지도 자료가 부족했어요.' :
       regionalReason ?? siteReason ?? '유망한 지역에서 검토할 실제 주차장 후보를 찾지 못했어요.'
   if (search.closed_round_trip_places || search.gaps.some(gap => ['night_access_unverified',
     'route_data_missing', 'parking_geometry_missing', 'parking_route_unverified'].includes(gap))) {
+    if (search.public_discovered_places) return '관측 시간에 공개 장소를 이용할 수 있는지 또는 차량 접근이 가능한지 확인하지 못했어요.'
     return '관측 시간에 진입·출차할 수 있는 실제 주차장과 그 자리의 이용 근거를 확인하지 못했어요.'
   }
   if (siteReason) return siteReason

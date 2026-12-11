@@ -122,12 +122,24 @@ python tools/build-walk.py south-korea-261201.osm.pbf data/kr-walk-tiles
 | 강원 강릉 안반데기 주차장 | [카카오맵 등록](https://place.map.kakao.com/1240332452) · [강릉 바우길](https://www.baugil.org/html/course/17course.html) | 공개 동선은 주차장에서 별도 전망 지점으로 이어집니다. 주차장 안에서의 관측과 야간 출차는 미확인입니다. |
 | 강원 화천 조경철천문대 주차장 | [카카오맵 등록](https://place.map.kakao.com/1553937336) · [운영기관 주차 안내](https://smart.science.go.kr/board/view.action?boardId=BBS_0000002&dataSid=7974&menuCd=DOM_000000101004004000&startPage=12) · [주차장 관측 취재](https://www.kado.net/news/articleView.html?idxno=1229206) | 주차장 관측 근거는 등록했습니다. 12월 11일 동두천역 출발 차량 경로 약 94분을 조회했지만, 패키지 OSM에서 주차장 경계를 확인하지 못해 실제 진입을 검증할 수 없었습니다. 현재 동절기 야간 진입·출차 시간도 미확인입니다. |
 | 강원 정선 타임캡슐공원 주차장 | [카카오맵 등록](https://place.map.kakao.com/20587937) · [정선군 관광](https://www.jeongseon.go.kr/tour/jeongseontour/attractions?contentSeq=44&mode=read) · [한국관광공사 야간 관측 소개](https://korean.visitkorea.or.kr/detail/rem_detail.do?cotid=234b24ca-0b99-4a12-b3bc-80b6a0e1c427) | 공원과 주차장 안내를 확인했습니다. 주차장 안의 관측 지점과 주차장 자체의 야간 운영·출차는 미확인입니다. |
-| 경기 가평 별빛정원 | [경기관광공사 방문 안내](https://ggtour.or.kr/travel-info/tourism-info/cb5e531b-7cdc-41f1-b064-76eac3f3874d) · [경기도 야간 관측 소개](https://gnews.gg.go.kr/news/news_detail.do?number=202510021105394613C049&page=1&s_code=C401) | 공개 자료에 공원 운영과 주차 공간이 나옵니다. 카카오 로컬의 주차장 분류에서 같은 장소를 확인하지 못했습니다. |
+| 수서역 출발 · 경기 가평 별빛정원 | [경기관광공사 방문 안내](https://ggtour.or.kr/travel-info/tourism-info/cb5e531b-7cdc-41f1-b064-76eac3f3874d) · [가평군 시설 정비 안내](https://gp.go.kr/portal/selectBbsNttView.do?bbsNo=81&key=471&nttNo=206237) · [인근 OSM 주차장](https://www.openstreetmap.org/way/1429218262) | 카카오 로컬에서 공원 명칭은 확인했습니다. 인근 OSM 주차장 경계의 주차장 분류와 별빛정원 주차장 명칭 검색에서는 같은 주차장 등록을 찾지 못했습니다. 공원 상시개방 안내에는 개별 주차장의 야간 진입·출차 조건이 명시되어 있지 않습니다. |
+| 수서역 출발 · 경기 양평 중미산천문대 | [양평군 관광 안내](https://tour.yp21.go.kr/www/selectTourCntntsWebView.do?key=69&pageIndex=2&pageUnit=6&searchCnd=all&sortTy=HIT&tourNo=182) | 카카오 로컬에 천문대가 등록돼 있습니다. 별도 주차장 명칭이나 인근 OSM 데이터에서 실제 주차 구역을 확인하지 못했습니다. 천문대 관람 운영을 주차장 이용 근거로 적용하지 않았습니다. |
 | 경기 연천 당포성 주차장 | [연천군 주차장 준공 자료](https://festival.yeoncheon.go.kr/DATA/download/mayor/cts5183/4-2.pdf#page=1) · [연천군 별빛축제 안내](https://yeoncheon.go.kr/tour/contents.do?key=4950) | 별 관측 명소와 주차장 준공을 확인했습니다. 카카오 로컬 주차장 검색에서는 등록을 확인하지 못했으며, 주차장 부지에서의 시야와 상시 야간 주차·출차도 확인되지 않았습니다. |
 | 충남 보령 무창포해수욕장 제1공영주차장 | [카카오맵 등록](https://place.map.kakao.com/20563456) · [보령시 주차장 공공데이터 재게시본](https://life.ttpk.co.kr/parking/14743) · [OSM 주차장 경계](https://www.openstreetmap.org/way/1031334182) | 공영주차장 24시간 운영 자료를 등록했습니다. 12월 11일 보령시청 출발 약 19분의 카카오 경로가 주차장 경계 안에서 끝났습니다. 해변 일대의 개방과 별 관측 자료는 주차장 자체의 시야나 조명 근거로 사용하지 않습니다. |
 | 충북 충주 수주팔봉 주차장 | [카카오맵 등록](https://place.map.kakao.com/2043184677) · [충북 관광 안내](https://tour.chungbuk.go.kr/www/selectTourCntnts.do?key=60&searchMainSe=ATTR&tourNo=1289) · [OSM 주차장 경계](https://www.openstreetmap.org/way/1437075215) | 카카오 핀은 경계 안이지만, 12월 11일 음성군청 출발 약 39분의 카카오 경로는 경계 밖에서 끝났습니다. 야영 구역 안내만으로 별도 주차장의 야간 이용과 같은 부지의 시야를 확인할 수 없습니다. |
+| 영월역 출발 · 강원 정선 만항재와 함백산 제1주차장 | [카카오맵 만항재 주차장](https://place.map.kakao.com/823164891) · [카카오맵 함백산 제1주차장](https://place.map.kakao.com/634518518) · [국립공원공단 탐방안내도](https://npmbc.knps.or.kr/front/portal/visit/parkMap.do?parkId=122200#page=1) | 만항재 주차장 핀에 해당하는 OSM 경계를 확보하지 못했습니다. 별도로 등록이 일치한 함백산 제1주차장의 차량 경로는 영월역에서 약 59분이었으나 [해당 OSM 경계](https://www.openstreetmap.org/way/684001868) 밖에서 끝났습니다. 두 주차장 모두 같은 부지의 시야와 야간 출차 자료가 부족합니다. |
 
 출발지와 맞닿는 관측 격자는 전체 검토 예산 안에서 먼저 주차장 검증 기회를 받습니다. 격자의 인접 여부는 조회 순서에만 쓰입니다. 실제 후보 비교, 운전 한도와 결과에 표시할 시간은 카카오 편도 차량 경로를 사용합니다.
+
+맨눈 주차 관측은 지정한 날짜와 시각 안에서, 날짜가 열려 있으면 최대 7일 동안 확인한 주차장 중 편도 차량 시간이 짧은 곳을 먼저 고릅니다. 기본 방문 추천에는 조회된 편도 120분 이하만 표시합니다. 왕복 약 4시간을 넘는 이동을 별도 선택으로 두기 위한 서비스 기준이며, 지역·날짜 조회나 차량 경로 탐색을 중단하는 한도가 아닙니다. 사용자가 원거리 이동을 허용한 경우에는 실제 편도 시간과 함께 안내할 수 있습니다. 사용자가 별도로 지정한 운전 한도는 항상 적용합니다.
+
+### 차량으로 접근할 수 있는 공개 관측 장소
+
+일반 맨눈 관측은 주차가 확인된 기존 후보와 공개 전망 지점을 실제 편도 주행 시간으로 비교합니다. OSM에서는 이름이 있는 개방형 전망 지점 가운데 이용시간 자료가 있거나 공개 접근 표기가 있는 지점을 검토합니다. 해당 지점과 도로가 지도에서 같은 연결점을 공유하는 경로를 확인한 뒤 실제 차량 도착점을 연결 도로와 대조합니다. 야간 이용은 해당 지점의 운영 자료나 같은 부지의 24시간 공개 지도 자료로 확인합니다. 별도 운영시간과 통제 자료가 있으면 적용합니다. 지역당 공개 지점은 기존 12개 예보 후보 예산 중 최대 4개까지 검토합니다.
+
+`public-observation-sites.json`은 공개 운영 근거와 관측 좌표, 차량 접근점을 연결합니다. 차량 경로가 실제 확인한 접근점과 같은 지점으로 이어지는지 평가할 때에만 도로 좌표 보정 오차 40m를 허용합니다. 출발지에서 후보까지는 카카오 편도 주행 시간으로 비교합니다. 접근 지점만 확인된 후보에는 주차 위치나 출차 시간이 제공되지 않습니다. 주차가 확인된 곳을 명시한 요청에는 공개 장소 분기를 적용하지 않습니다.
+
+가평 별빛정원은 경기도의 야간 개방과 야외 시야 안내, 화악터널 앞 차량 접근 안내, OSM 전망 지점을 대조해 등록했습니다. 2026-12-11 KST에 수서역 출발은 약 142분으로 기본 120분 표시 범위를 넘었고 가평군청 출발은 약 43분이었습니다. 가평 별빛정원 한 곳을 대상으로 한 로컬 실조회에서 12월 11일 23시부터 자정까지의 후보와 주차 미확인 상태가 반환됐습니다. 구름과 달빛 조건은 요청 시각마다 다시 평가합니다. [경기관광공사 시설·개방 안내](https://ggtour.or.kr/travel-info/tourism-info/cb5e531b-7cdc-41f1-b064-76eac3f3874d) · [경기도 차량 접근 안내](https://gnews.gg.go.kr/news/news_detail.do?number=202510021105394613C049&page=1&s_code=C401) · [OSM 전망 지점](https://www.openstreetmap.org/node/13138069038)
 
 전망 지점의 운영시간·출입 제한을 담은 `parking-viewpoint-hours.json`은 위와 동일한 전국 Geofabrik PBF와 복제 시각을 사용합니다. © OpenStreetMap contributors, [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)입니다. 복제 시각이 일치하는 자료에서만 운영 태그를 적용합니다. 함께 조회한 주차장과 전망 지점의 운영 근거는 각각 판정합니다.
 

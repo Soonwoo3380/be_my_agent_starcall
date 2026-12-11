@@ -75,10 +75,11 @@ export function createParkingRoadAreas(boundary) {
   }
 }
 
-export function createParkingRegions(boundary, labels, publishedSites) {
+export function createParkingRegions(boundary, labels, publishedSites, publicSites = []) {
   const cells = new Map()
   const names = new Map(labels.map(site => [parkingRegionId(site), site.area]))
   const published = new Map()
+  const documentedPublic = new Map(publicSites.map(point => [parkingRegionId(point), point]))
   for (const site of publishedSites) addToIndex(published, parkingRegionId(site.parking), site)
 
   for (const polygon of boundary.geometry.coordinates) {
@@ -92,9 +93,11 @@ export function createParkingRegions(boundary, labels, publishedSites) {
         if (!land) continue
         const publishedParking = published.get(id) ?? []
         const publishedView = publishedParking.find(candidate => candidate.site?.same_site)
+        const publicView = documentedPublic.get(id)
         const { lat, lng } = publishedView?.parking ?? land
         const name = names.get(id) ?? `국내 관측 격자 ${bounds.south.toFixed(1)}°N ${bounds.west.toFixed(1)}°E`
-        cells.set(id, { id, name, lat, lng, bounds, publishedSite: Boolean(publishedView), publishedParking })
+        cells.set(id, { id, name, lat, lng, bounds, publishedSite: Boolean(publishedView), publishedParking,
+          ...(publicView && { publishedPublicView: { lat: publicView.lat, lng: publicView.lng } }) })
       }
     }
   }
@@ -113,7 +116,7 @@ function addToIndex(index, key, item) {
 }
 
 export function indexParkingSnapshot(snapshot) {
-  const lots = new Map(), views = new Map()
+  const lots = new Map(), views = new Map(), publicViews = new Map()
   const accessDate = new Date(Date.parse(viewpointHours.osm_base) + 32_400_000).toISOString().slice(0, 10)
   for (const element of snapshot.elements) {
     const lat = element.lat ?? element.center?.lat, lng = element.lon ?? element.center?.lon
@@ -139,8 +142,16 @@ export function indexParkingSnapshot(snapshot) {
     const site = { same_site: true, source: url,
       ...(access ? { access } : !hours.opening_hours ? { map_point: { lat, lng } } : {}) }
     addToIndex(views, tileKey(tileIndex(lng), tileIndex(lat)), { lat, lng, site })
+    const name = tags['name:ko'] || tags.name
+    if (element.type === 'node' && name && !tags.highway &&
+        (access || !hours.opening_hours && publicAccess.has(hours.access ?? hours.foot))) {
+      addToIndex(publicViews, parkingRegionId({ lat, lng }), {
+        publicView: { id: `public:${id}`, name, lat, lng, url, kind: 'public_view' },
+        site,
+      })
+    }
   }
-  return { lots, views }
+  return { lots, views, publicViews }
 }
 
 export function sameSiteView(geometry, views) {

@@ -181,6 +181,36 @@ const ground = edge => (!edge.bridge || edge.bridge === 'no') && (!edge.layer ||
 const candidateEdge = edge => ground(edge) && ['footway','pedestrian','path'].includes(edge.highway) &&
   !edge.crossing && !['crossing','sidewalk','traffic_island','link'].includes(edge.footway)
 
+export function mappedPublicViewApproach(view, at) {
+  const data = open()
+  const approachMeters = 40
+  if (unavailable(data?.metadata, at, [view])) return null
+  let g
+  try { g = graph([view], approachMeters + alignmentMeters) } catch { return null }
+  const publicRoad = edge => ground(edge) && allowsMappedHours(edge) &&
+    ['primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'living_street'].includes(edge.highway)
+  let approach
+  for (const path of g.edges) {
+    if (!candidateEdge(path) || !allowsMappedHours(path)) continue
+    const sightline = project(view, path)
+    if (sightline.gap > alignmentMeters || !offMappedVehicleArea(sightline.mapped, g)) continue
+    for (const node of [path.a, path.b]) {
+      const meters = distance(sightline.mapped, node)
+      if (meters > approachMeters || (approach && meters >= approach.meters)) continue
+      const roads = g.adjacent.get(node.id)?.filter(({ edge }) => publicRoad(edge)) ?? []
+      if (roads.length) approach = { node, meters, roads }
+    }
+  }
+  if (!approach) return null
+  const { node, roads } = approach
+  return {
+    approach: { name: `${view.name} 접근 지점`, lat: node.lat, lng: node.lng,
+      source: `https://www.openstreetmap.org/way/${roads[0].edge.way}` },
+    geometry: { accessible: true, contains: endpoint => valid(endpoint) && distance(endpoint, node) <= 15 &&
+      roads.some(({ edge }) => project(endpoint, edge).gap <= 6) },
+  }
+}
+
 export function nearbyWalkObservation({point,radiusMeters=maxSearchRadius,at,nightAccessRequired=false}) {
   const data = open()
   if (unavailable(data?.metadata,at,[point]) || !Number.isFinite(radiusMeters) ||

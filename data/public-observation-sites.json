@@ -1,0 +1,16 @@
+[
+  {
+    "id": "gapyeong-starlight-garden",
+    "name": "가평 별빛정원",
+    "lat": 37.9970827,
+    "lng": 127.5263578,
+    "source": "https://ggtour.or.kr/travel-info/tourism-info/cb5e531b-7cdc-41f1-b064-76eac3f3874d",
+    "approach": {
+      "name": "가평 별빛정원 접근 지점",
+      "lat": 37.9969940172405,
+      "lng": 127.52618649312,
+      "source": "https://gnews.gg.go.kr/news/news_detail.do?number=202510021105394613C049&page=1&s_code=C401"
+    },
+    "hours": { "checked_date_kst": "2026-12-11", "always_open": true }
+  }
+]

@@ -29,7 +29,7 @@ async function fixture(t, { sites = [near, far], records = [proof(origin, 18), p
   visibility = () => 24_000, connected = () => true, recordedForecastDays = 7,
   publicView = false, routeMinutes = point => point.lat > 35.7 ? 25 : 45, onForecast = () => {},
   discoveryIncomplete = false, regionCloud = cloud, regionVisibility = visibility, originArea = () => undefined,
-  publishedSite = () => false, overrides = {} } = {}) {
+  publishedSite = () => false, roadViews = [], overrides = {} } = {}) {
   const calls = { routes: [], regions: [], regionDays: [], days: [], parking: [], events: [] }
   const evidence = new Map(records.map(record => [key(record.observationCoordinates), record]))
   function rows(points, forecastDays, cloudy = cloud, visible = visibility) {
@@ -57,7 +57,8 @@ async function fixture(t, { sites = [near, far], records = [proof(origin, 18), p
     },
     async conditions(points, _, __, { forecastDays, forecastRows }) { return forecastRows ?? rows(points, forecastDays) },
     async parkingRegions() {
-      return (sites.length ? sites : [origin]).map((point, i) => ({ ...point, id: key(point),
+      const points = [...sites, ...roadViews.map(candidate => candidate.publicView)]
+      return (points.length ? points : [origin]).map((point, i) => ({ ...point, id: key(point),
         name: `합성 검토 지역 ${i + 1}`, origin_area: originArea(point), publishedSite: publishedSite(point) }))
     },
     async parkingRegionForecasts(points, days, signal) {
@@ -66,10 +67,12 @@ async function fixture(t, { sites = [near, far], records = [proof(origin, 18), p
       signal.throwIfAborted()
       return rows(points, days, regionCloud, regionVisibility)
     },
-    async parkingCandidatesInRegion(region) {
+    async parkingCandidatesInRegion(region, _, { includePublic } = {}) {
       calls.regions.push(region.id)
       calls.events.push('parking-discovery')
-      return { available: true, incomplete: discoveryIncomplete, candidates: sites.flatMap(point => {
+      return { available: true, incomplete: discoveryIncomplete,
+        publicCandidates: includePublic ? roadViews.filter(candidate => key(candidate.publicView) === region.id) : [],
+        candidates: sites.flatMap(point => {
         if (key(point) !== region.id) return []
         const record = evidence.get(key(point))
         const hours = { source: 'https://example.org/night-parking', hours: { checked_date_kst: '2026-12-01', always_open: true } }
@@ -110,6 +113,48 @@ async function fixture(t, { sites = [near, far], records = [proof(origin, 18), p
   } }
 }
 
+test('a closer public viewpoint can lead without a parking registration or an exit instruction', async t => {
+  const publicView = { id: 'public:test', name: '합성 야외 전망대', kind: 'public_view', lat: 35.83, lng: 128.49,
+    url: 'https://example.org/view' }
+  const approach = { lat: 35.83008, lng: 128.4901, name: '합성 전망대 접근 지점', source: publicView.url }
+  const open = { source: publicView.url, hours: { checked_date_kst: '2026-12-01', always_open: true } }
+  const candidate = { publicView, approach, site: { same_site: true, source: publicView.url, access: open } }
+  const { plan, calls } = await fixture(t, { sites: [far], roadViews: [candidate],
+    routeMinutes: point => point.name === approach.name ? 27 : 45 })
+  const result = await plan()
+  assert.equal(result.plan.place.name, publicView.name)
+  assert.equal(result.plan.journey.public_access, true)
+  assert.equal(result.plan.journey.parking_status, 'unverified')
+  assert.equal(result.plan.journey.driving_seconds, 27 * 60)
+  assert.ok(result.plan.journey.maps.driving.endsWith(`,${approach.lat},${approach.lng}`))
+  assert.equal(result.plan.journey.parking_exit_at, undefined)
+  assert.equal(result.search.round_trip_qualified_places, 1)
+  assert.equal(result.search.public_access_qualified_places, 1)
+  assert.deepEqual(calls.parking, [key(far)])
+  assert.deepEqual([...calls.routes].sort(), [key(approach), key(far)].sort())
+  assert.match(result.answer, /차량 접근 가능 · 주차 미확인/)
+  assert.match(result.answer, /접근 지점 길찾기/)
+  assert.doesNotMatch(result.answer, /권장 출발|관측 종료·출차|카카오맵 주차장/)
+
+  const parking = await plan({ ...request, require_verified_parking: true })
+  assert.equal(parking.plan.place.name, far.name)
+  assert.equal(parking.plan.journey.parking_only, true)
+  const overLimit = await plan({ ...request, max_travel_minutes: 25 })
+  assert.equal(overLimit.status, 'no_plan')
+
+  const closed = await fixture(t, { sites: [], roadViews: [{ ...candidate, site: { ...candidate.site,
+    access: { ...open, hours: { ...open.hours, always_open: false, weekly: { tue: [['09:00', '17:00']] } } } } }] })
+  assert.equal((await closed.plan({ ...request, observe_at: '2026-12-08T21:00+09:00' })).status, 'no_plan')
+  assert.equal(closed.calls.routes.length, 0)
+
+  const offSite = await fixture(t, { sites: [], roadViews: [candidate], overrides: {
+    async route() { return { status: 'route_found', duration_seconds: 25 * 60, road_endpoint: { ...approach, lat: 35.84 } } },
+  } })
+  const unverified = await offSite.plan()
+  assert.equal(unverified.status, 'no_plan')
+  assert.ok(unverified.search.gaps.includes('public_approach_unverified'))
+})
+
 test('the same clear city data now picks a dark, accessible site for the general sky request', async t => {
   const { plan, calls } = await fixture(t)
   const legacy = await plan({ origin: '경북대' })
@@ -149,17 +194,25 @@ test('the coordinates from current location begin the same search without choosi
   assert.equal(result.search.max_travel_minutes, undefined)
 })
 
-test('one verified long drive is described as a single candidate when the search is incomplete', async t => {
+test('a verified long drive appears only with consent and still respects a driving limit', async t => {
   const { plan, calls } = await fixture(t, { records: [proof(far)], routeMinutes: () => 235, discoveryIncomplete: true })
   const result = await plan()
-  assert.equal(result.plan.place.name, far.name)
+  assert.equal(result.status, 'no_plan')
+  assert.equal(result.plan, undefined)
+  assert.equal(result.search.default_recommendation_max_driving_minutes, 120)
+  assert.equal(result.search.distant_qualified_places, 1)
   assert.equal(result.search.round_trip_qualified_places, 1)
   assert.deepEqual(calls.routes, [key(far)])
-  assert.match(result.answer, /확인한 주차장은 이 한 곳.*더 가까운 곳이 있는지는 확인하지 못했어요/)
-  assert.match(result.answer, /차량 편도 약 3시간 55분/)
-  assert.doesNotMatch(result.answer, /차량 이동이 가장 짧아요/)
+  assert.match(result.answer, /^\*\*경북대학교 대구캠퍼스 대표 위치 주변에서 방문할 곳을 확정하지 못했어요/)
+  assert.match(result.reason, /조회 한도/)
+  assert.doesNotMatch(JSON.stringify(result), /합성 산간 관측지|길찾기|driving_limit_qualified_places/)
+  assert.deepEqual(result.search.forecast_coverage, {})
 
-  const limited = await plan({ ...request, max_travel_minutes: 60 })
+  const accepted = await plan({ ...request, allow_distant: true })
+  assert.equal(accepted.plan.place.name, far.name)
+  assert.equal(accepted.plan.remote_alternative, true)
+  assert.match(accepted.answer, /^\*\*원거리 대안.*편도 약 3시간 55분/)
+  const limited = await plan({ ...request, allow_distant: true, max_travel_minutes: 60 })
   assert.equal(limited.status, 'no_plan')
   assert.match(limited.reason, /60분을 초과/)
 })
@@ -170,12 +223,13 @@ test('origin-area coverage keeps a valid closer parking lot in the same 12-regio
     regionCloud: (_, point) => key(point) === key(near) ? 40 : 2,
     publishedSite: point => key(point) === key(far),
     routeMinutes: point => key(point) === key(near) ? 25 : 235 }
+  const input = { ...request, allow_distant: true, observe_until: '2026-12-09T06:00+09:00' }
   const baseline = await fixture(t, conditions)
-  assert.equal((await baseline.plan()).plan.place.name, far.name)
+  assert.equal((await baseline.plan(input)).plan.place.name, far.name)
   assert.deepEqual(baseline.calls.routes, [key(far)])
 
   const local = await fixture(t, { ...conditions, originArea: point => key(point) === key(near) })
-  const result = await local.plan()
+  const result = await local.plan(input)
   assert.equal(result.plan.place.name, near.name)
   assert.equal(result.search.discovery_scope.parking_regions_checked, 12)
   assert.equal(result.search.discovery_scope.origin_area.qualified_places, 1)
@@ -187,20 +241,30 @@ test('origin-area coverage keeps a valid closer parking lot in the same 12-regio
 test('a distant today plan rechecks the origin area for the following nights without changing a requested cutoff', async t => {
   const { plan, calls } = await fixture(t, { originArea: point => key(point) === key(near),
     cloud: (at, point) => key(point) === key(near) && at < '2026-12-12T06:00' ? 95 : 5,
-    routeMinutes: point => key(point) === key(near) ? 25 : 235 })
+    routeMinutes: point => key(point) === key(near) ? 50 : 240 })
   const flexible = await plan()
   assert.equal(flexible.status, 'observe_later')
   assert.equal(flexible.plan.place.name, near.name)
-  assert.equal(flexible.plan.today_trip_comparison.saved_driving_seconds, 210 * 60)
+  assert.equal(flexible.plan.journey.driving_seconds, 50 * 60)
+  assert.equal(flexible.plan.today_trip_comparison, undefined)
   assert.deepEqual(calls.regionDays, [4, 7])
-  assert.match(flexible.answer, /편도 약 3시간 30분 줄어요/)
+  assert.doesNotMatch(JSON.stringify(flexible), /합성 산간 관측지/)
+  t.diagnostic(`같은 고정 예보·차량 경로: 오늘 편도 4시간 또는 5일째 편도 50분 → ${flexible.answer.split('\n')[0]}`)
 
   calls.regionDays.length = 0
-  const tonight = await plan({ ...request, observe_until: '2026-12-09T06:00+09:00' })
+  const cutoff = { ...request, observe_until: '2026-12-09T06:00+09:00' }
+  const held = await plan(cutoff)
+  assert.equal(held.status, 'no_plan')
+  assert.equal(held.plan, undefined)
+  assert.deepEqual(calls.regionDays, [4])
+  assert.match(held.reason, /기본 추천 범위인 편도 120분을 넘었어요/)
+  assert.match(held.reason, /예보가 관측 조건에 맞지 않았어요/)
+  calls.regionDays.length = 0
+  const tonight = await plan({ ...cutoff, allow_distant: true })
   assert.equal(tonight.status, 'observe_today')
   assert.equal(tonight.plan.remote_alternative, true)
   assert.deepEqual(calls.regionDays, [4])
-  assert.match(tonight.answer, /^\*\*출발 권역 밖 대안.*편도 약 3시간 55분/)
+  assert.match(tonight.answer, /^\*\*원거리 대안.*편도 약 4시간/)
   assert.doesNotMatch(tonight.answer, /미루면/)
 })
 
@@ -262,7 +326,7 @@ test('the parking forecast can recover tonight inside a region shortlisted for a
   const result = await plan()
   assert.equal(result.status, 'observe_today')
   assert.equal(result.plan.place.name, near.name)
-  assert.deepEqual(calls.days, [4])
+  assert.deepEqual(calls.days, [4, 7])
 })
 
 test('a local weather hold is explicit when a broad region is clear but its parking lot is cloudy', async t => {
@@ -485,13 +549,14 @@ test('a parking plan uses direction-specific visibility evidence for its sky hig
   assert.ok(result.plan.sky_highlights.every(highlight => highlight.name !== '오리온자리'))
 })
 
-test('today outranks a closer later trip unless the request compares all dates', async t => {
+test('a closer later trip outranks today unless the request limits the date', async t => {
   const { plan, calls } = await fixture(t, {
     cloud: (at, point) => point.lat === near.lat && at < '2026-12-12T06:00' ? 92 : 8,
   })
-  const today = await plan()
-  assert.equal(today.status, 'observe_today')
-  assert.equal(today.plan.place.name, far.name)
+  const defaultPlan = await plan()
+  assert.equal(defaultPlan.status, 'observe_later')
+  assert.equal(defaultPlan.plan.place.name, near.name)
+  assert.equal(defaultPlan.plan.today_trip_comparison.saved_driving_seconds, 20 * 60)
   calls.regions.length = 0
   calls.routes.length = 0
   calls.parking.length = 0
@@ -522,26 +587,26 @@ test('the best interval is chosen across the forecast when asked to compare all 
   assert.equal(result.plan.forecast_recheck_recommended, true)
 })
 
-test('today keeps priority and only a verified, materially shorter trip becomes a wait alternative', async t => {
+test('a verified shorter trip tomorrow is the plan and a meaningful time saving is explained', async t => {
   const cloud = (at, point) => point.lat === near.lat && at < '2026-12-09T06:00' ? 92 : 8
   const { plan, calls } = await fixture(t, { cloud })
   const result = await plan()
   t.diagnostic(result.answer.split('\n\n').filter(line => /합성|가는 길/.test(line)).join(' | '))
-  assert.equal(result.plan.place.name, far.name)
-  assert.equal(result.plan.wait_alternative.place.name, near.name)
-  assert.equal(result.plan.wait_alternative.observing_night, '2026-12-09')
-  assert.equal(result.plan.wait_alternative.saved_driving_seconds, 20 * 60)
-  assert.match(result.answer, /기다리면.*합성 가까운 관측지.*20분/)
-  assert.deepEqual(calls.days, [4, 4])
+  assert.equal(result.plan.place.name, near.name)
+  assert.equal(result.plan.observing_night, '2026-12-09')
+  assert.equal(result.plan.today_trip_comparison.saved_driving_seconds, 20 * 60)
+  assert.match(result.answer, /안내한 날짜로 미루면 편도 약 20분 줄어요/)
+  assert.deepEqual([...new Set(calls.days)], [4, 7])
   assert.equal(calls.routes.length, 2)
   assert.equal(calls.parking.length, 2)
 
   const tonight = await plan({ ...request, observe_until: '2026-12-09T06:00+09:00' })
-  assert.equal(tonight.plan.wait_alternative, undefined)
+  assert.equal(tonight.plan.place.name, far.name)
+  assert.equal(tonight.plan.today_trip_comparison, undefined)
   const slight = await fixture(t, { cloud, routeMinutes: p => p.lat === near.lat ? 35 : 45 })
-  assert.equal((await slight.plan()).plan.wait_alternative, undefined)
+  assert.equal((await slight.plan()).plan.today_trip_comparison, undefined)
   const unverified = await fixture(t, { cloud, connected: p => p.lat !== near.lat })
-  assert.equal((await unverified.plan()).plan.wait_alternative, undefined)
+  assert.equal((await unverified.plan()).plan.place.name, far.name)
 })
 
 test('a substantially clearer next night can be a verified alternative at the same lot', async t => {
@@ -655,7 +720,7 @@ test('ineligible regions leave route budget available for a later suitable one',
   const { plan, calls } = await fixture(t, { sites, records: sites.map(site => proof(site)), connected: site => site.lat === sites[8].lat })
   const result = await plan()
   assert.equal(result.status, 'observe_today')
-  assert.equal(result.search.forecast_days, 4)
+  assert.equal(result.search.forecast_days, 7)
   assert.equal(result.plan.place.name, sites[8].name)
   assert.equal(calls.routes.length, 1)
   assert.equal(result.search.gaps.includes('driving_route_limit'), false)
@@ -740,6 +805,30 @@ test('a week-lookup deadline still compares a closer cached plan with a newly ch
   assert.ok(result.search.gaps.includes('search_deadline'))
 })
 
+test('a verified four-day plan stays in the comparison if the wider regional screen omits its lot', async t => {
+  const { plan, calls } = await fixture(t, { originArea: point => key(point) === key(near),
+    regionCloud: (_, point, days) => key(point) === key(near) && days === 7 ? 95 : 8 })
+  const result = await plan()
+  assert.equal(result.status, 'observe_today')
+  assert.equal(result.plan.place.name, near.name)
+  assert.equal(result.plan.journey.driving_seconds, 25 * 60)
+  assert.equal(result.search.forecast_days, 7)
+  assert.deepEqual(calls.regionDays, [4, 7])
+})
+
+test('a distant-only seven-day hold stays the default answer when a closer lot might clear next week', async t => {
+  const { plan, calls } = await fixture(t, { originArea: point => key(point) === key(near), recordedForecastDays: 14,
+    cloud: (at, point) => key(point) === key(near) && at < '2026-12-17T06:00' ? 95 : 5,
+    routeMinutes: point => key(point) === key(near) ? 50 : 240 })
+  const result = await plan()
+  assert.equal(result.status, 'no_plan')
+  assert.equal(result.recheck, undefined)
+  assert.equal(result.search.distant_qualified_places, 1)
+  assert.deepEqual(calls.regionDays, [4, 7])
+  assert.match(result.answer, /주변에서 방문할 곳을 확정하지 못했어요/)
+  assert.doesNotMatch(JSON.stringify(result), /합성 산간 관측지|차량 길찾기/)
+})
+
 test('an explicit day ten is checked as a reference without a confirmed visit', async t => {
   const { plan, calls } = await fixture(t, { recordedForecastDays: 14 })
   const result = await plan({ ...request, observe_from: '2026-12-17T18:00+09:00',
@@ -749,6 +838,18 @@ test('an explicit day ten is checked as a reference without a confirmed visit', 
   assert.equal(result.recheck.observing_night, '2026-12-17')
   assert.match(result.reason, /방문 계획을 확정하는 7일 범위 밖/)
   assert.deepEqual([...new Set(calls.days)], [14])
+})
+
+test('a remote route first discovered in the recheck does not expose the parking coordinates', async t => {
+  const { plan, calls } = await fixture(t, { sites: [far], recordedForecastDays: 14,
+    cloud: at => at < '2026-12-17T06:00' ? 95 : 5, routeMinutes: () => 240 })
+  const result = await plan()
+  assert.equal(result.status, 'no_plan')
+  assert.equal(result.recheck, undefined)
+  assert.deepEqual(calls.regionDays, [4, 7, 14])
+  assert.deepEqual(result.search.forecast_coverage, {})
+  assert.deepEqual(result.search.followup_forecast_coverage, {})
+  assert.doesNotMatch(JSON.stringify(result), /합성 산간 관측지|35\.625000|차량 길찾기/)
 })
 
 test('a remote date still explains the seven-day visit limit when the reference forecast finds no candidate', async t => {

@@ -7,7 +7,7 @@ import { extendedForecastDays, forecastLimitKst } from '../src/observation-horiz
 import { parkingForecastSummary } from '../src/plan-observation.mjs'
 import { createProviders, hourMs } from '../src/providers.mjs'
 
-const endpoint = 'https://byeolbureum-b1f4de.agent.be-myagent.ai/agent/v1/run'
+const endpoint = 'https://byeolbureum-492802.agent.be-myagent.ai/agent/v1/run'
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],

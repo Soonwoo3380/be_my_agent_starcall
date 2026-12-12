@@ -111,7 +111,7 @@ test('a recommendation in the outer response blocks still renders as a card', as
   const demo = await renderDemoReply(agent)
   assert.match(demo.children[0].textContent, /황매산 정상주차장.*카카오 차량 길찾기/s)
   assert.match(demo.children[0].textContent, /확인한 주차장은 이 한 곳.*더 가까운 곳이 있는지는 확인하지 못했어요/)
-  assert.doesNotMatch(demo.children[0].textContent, /텍스트 응답|별부름 답변|차량 이동이 가장 짧아요/)
+  assert.doesNotMatch(demo.children[0].textContent, /텍스트 응답|별보러 답변|차량 이동이 가장 짧아요/)
 })
 
 test('a remote parking alternative shows its driving time and the origin-area coverage', async () => {

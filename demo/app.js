@@ -371,7 +371,7 @@ function showMessage(title, message, tone = '') {
 }
 
 function showObservation({ observation, answer }) {
-  if (!observation) return showMessage('별부름 답변', answer)
+  if (!observation) return showMessage('별보러 답변', answer)
   if (observation.constraint_hold) {
     return showMessage(observation.search_area ? `${observation.search_area.name} 관측 장소` : '관측 추천 보류', answer, 'hold')
   }
@@ -383,7 +383,7 @@ function showObservation({ observation, answer }) {
     result.append(details)
   }
   function appendAnswer(alreadyShown) {
-    if (answer?.trim() !== alreadyShown?.trim()) appendDetails('별부름 답변', answer, true)
+    if (answer?.trim() !== alreadyShown?.trim()) appendDetails('별보러 답변', answer, true)
   }
   if (observation.search_area) {
     const regionalAnswer = observation.region_answer || answer
@@ -402,7 +402,7 @@ function showObservation({ observation, answer }) {
     return
   }
   if (!plan?.place?.name || !dateTime(plan.observe_at)) {
-    const heading = observation.hold_conclusion || (status === 'no_plan' ? '관측 추천 보류' : '별부름 답변')
+    const heading = observation.hold_conclusion || (status === 'no_plan' ? '관측 추천 보류' : '별보러 답변')
     const parkingSearch = isParkingSearch(search)
     const message = observation.hold_conclusion && reason ? `보류 이유 · ${reason}` : reason
     const notice = showMessage(heading, message || (!parkingSearch && answer) || '관측 계획을 확인하지 못했어요.', status === 'no_plan' ? 'hold' : '')
@@ -573,7 +573,7 @@ form.addEventListener('submit', async event => {
     if (locationChoice.checked) location = consentedLocation
     runLabel.textContent = '관측 계획 찾는 중'
     progress.textContent = '예보와 관측 조건을 확인하고 있어요.'
-    showMessage('관측 조건 확인 중', '별부름이 보낸 답변을 기다리고 있어요.', 'waiting')
+    showMessage('관측 조건 확인 중', '별보러의 답변을 기다리고 있어요.', 'waiting')
     const response = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt: question, location, previous: previous.length ? previous : undefined, context }) })
     const data = await response.json()

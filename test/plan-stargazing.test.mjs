@@ -588,6 +588,18 @@ test('published opening hours do not replace proof that the driving route reache
   assert.equal(result.plan, undefined)
 })
 
+test('published MCP instructions and tool metadata use no specific regional examples', async t => {
+  const { client } = await connect(t, {})
+  const { tools } = await client.listTools()
+  const localNames = /서울|부산|대구|인천|광주|대전|울산|세종|경기도|강원|충청|충[남북]|전라|전[남북]|경상|경[남북]|제주|서귀포/
+  const instructions = client.getInstructions()
+  assert.match(instructions, /search_area=전국/)
+  assert.doesNotMatch(instructions, localNames)
+  for (const tool of tools) {
+    assert.doesNotMatch(JSON.stringify(tool), localNames, tool.name)
+  }
+})
+
 test('the legacy evaluation remains callable and exposes its JSON payload unchanged', async t => {
   const { client } = await connect(t, { originCloud: 15 })
   const { tools } = await client.listTools()

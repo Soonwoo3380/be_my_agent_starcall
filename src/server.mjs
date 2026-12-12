@@ -28,9 +28,9 @@ const outputBase = {
 const toolSpecs = {
   plan_stargazing: {
     title: '별 관측 계획 한 번에 찾기',
-    description: '일반적인 별 보기에는 viewing_goal=naked_eye_sky를 전달하세요. 지역과 출발지를 지정하지 않은 일반 장소 추천은 search_area=전국으로 바로 호출하세요. 지역 안에서 찾으면 시·도, 시·군·구 또는 제주 동쪽을 search_area에 전달하세요. 오늘 밤 관측 요청은 tonight_only=true, 해안만 원하면 place_type=coastal, 요청한 후보 수는 candidate_count에 전달하세요. 근처 탐색이나 차량 여행은 origin이 필요하고 사용자가 정한 이동 조건을 유지합니다. 주차 확인을 요청했을 때만 require_verified_parking=true를 전달하세요. 차량 접근점만 확인했으면 주차 미확인 표시를 유지하세요. 운전 한도와 원거리 이동 허용은 명시한 경우에만 전달하세요. 보류 응답에는 이동을 권하지 마세요. 8~14일 예보는 재확인용입니다. 밝은 별과 천체 중심 계획은 viewing_goal을 생략합니다.',
+    description: '일반적인 별 보기에는 viewing_goal=naked_eye_sky를 전달하세요. 지역과 출발지를 지정하지 않은 일반 장소 추천은 search_area=전국으로 바로 호출하세요. 특정 지역 안에서 찾으면 사용자가 지정한 범위를 search_area에 전달하세요. 오늘 밤 관측 요청은 tonight_only=true, 해안만 원하면 place_type=coastal, 요청한 후보 수는 candidate_count에 전달하세요. 근처 탐색이나 차량 여행은 origin이 필요하고 사용자가 정한 이동 조건을 유지합니다. 주차 확인을 요청했을 때만 require_verified_parking=true를 전달하세요. 차량 접근점만 확인했으면 주차 미확인 표시를 유지하세요. 운전 한도와 원거리 이동 허용은 명시한 경우에만 전달하세요. 보류 응답에는 이동을 권하지 마세요. 8~14일 예보는 재확인용입니다. 밝은 별과 천체 중심 계획은 viewing_goal을 생략합니다.',
     input: z.strictObject({ origin: location.optional(),
-      search_area: z.string().trim().min(2).max(40).optional().describe('전국 또는 관측지를 제한할 국내 시·도, 시·군·구, 제주 동쪽. 일반 장소 추천에 지역과 출발지가 없으면 전국. 이동 조건을 함께 요청하면 origin도 전달하세요.'),
+      search_area: z.string().trim().min(2).max(40).optional().describe('사용자가 지정한 국내 행정구역 또는 그 안의 범위. 일반 장소 추천에 지역과 출발지가 없으면 전국. 이동 조건을 함께 요청하면 origin도 전달하세요.'),
       place_type: z.literal('coastal').optional().describe('해안에 있는 곳으로 한정하면 coastal을 전달하세요. 지도 해안선 500m 이내를 비교합니다.'),
       candidate_count: z.number().int().min(1).max(5).optional().describe('사용자가 요청한 서로 다른 추천 후보 수. 기본 1곳, 최대 5곳.'),
       tonight_only: z.boolean().optional().describe('오늘 밤으로 관측이 제한된 경우 true. 지역 안에서 오늘 밤 볼 곳을 물으면 true, 다른 날도 괜찮으면 생략'),
@@ -55,7 +55,7 @@ const toolSpecs = {
   },
   find_nearest_stargazing_spot: {
     title: '가까운 곳에서 별 관측 조건 개선 찾기',
-    description: '“지금 별이 보고 싶어”, “동대구역 근처 관측 장소”, “30분 이내로 다시”에 사용합니다. 이름 없는 격자 좌표를 출발지와 같은 시각에 비교합니다. 도착 시각의 기상 장해 또는 공간 표본을 넘는 지역 야간광 개선을 확인하고, 추천과 조건부 추천은 확인한 후보의 차량·보행 합계가 짧은 순으로 선택합니다. recommendation_status와 불확실성을 전달하세요. travel_advice=withhold인 좌표는 참고용이며 이동을 권하지 마세요. lighting_tradeoff이면 출발지보다 가까운 등록 조명과 불확실성을 설명하세요. stay_at_origin이면 이동을 권하지 않습니다. 관측 조건과 야간 출입·주차 가능 여부를 구분하세요. 별 가시성을 보장하지 않습니다. 출발 위치·시간·품질·이동 제한은 사용자가 지정한 값을 유지합니다. 숙박은 요청 시에만 조회합니다.',
+    description: '사용자가 지정한 출발지를 기준으로 관측 조건의 개선과 이동 시간을 비교할 때 사용합니다. 이름 없는 격자 좌표를 출발지와 같은 시각에 비교합니다. 도착 시각의 기상 장해 또는 공간 표본을 넘는 지역 야간광 개선을 확인하고, 추천과 조건부 추천은 확인한 후보의 차량·보행 합계가 짧은 순으로 선택합니다. recommendation_status와 불확실성을 전달하세요. travel_advice=withhold인 좌표는 참고용이며 이동을 권하지 마세요. lighting_tradeoff이면 출발지보다 가까운 등록 조명과 불확실성을 설명하세요. stay_at_origin이면 이동을 권하지 않습니다. 관측 조건과 야간 출입·주차 가능 여부를 구분하세요. 별 가시성을 보장하지 않습니다. 출발 위치·시간·품질·이동 제한은 사용자가 지정한 값을 유지합니다. 숙박은 요청 시에만 조회합니다.',
     input: z.strictObject({ origin: location, depart_at: instant.optional().describe('ISO 8601 출발 시각. 지금 출발이면 생략합니다. 낮에 오늘 밤 관측을 계획하면 오늘 저녁 시각을 명시하고 가정을 알리세요. 운전 한도만 변경하면 이전 출발 시각을 유지하세요.'),
       observe_from: instant.optional().describe('사용자가 명시한 관측 가능 시작 시각. 출발 시간이 아닙니다.'),
       observe_until: instant.optional().describe('사용자가 명시한 관측 종료 시각. 차량과 보행을 마치고 이 시각 전에 관측을 시작해야 합니다.'),

@@ -63,6 +63,10 @@ async function forecast(points, provider, fields, signal, forecastDays, optional
 }
 
 const norm = value => value.normalize('NFKC').toLowerCase().replace(/[\s()·.,-]/g, '')
+const observationPointKey = ({ lat, lng }) => `${lat.toFixed(6)},${lng.toFixed(6)}`
+const viewpointEvidence = new Map(publicObservationSites.map(point => [observationPointKey(point), point]))
+const genericViewpointNames = new Set(['전망대', '전망데크', '전망바위', '데크전망대', '조망점', 'viewpoint', 'lookout'])
+const namedViewpoint = /전망(?:대|데크|바위|쉼터|광장|지점)|조망(?:대|점|지점)|별\s*관측|\b(?:viewpoint|lookout|observation deck)\b/i
 const genericParkingNames = new Set(['주차장', '지도등록주차장', '공영주차장', '공용주차장', '무료주차장', '유료주차장'])
 const regionalRailSuffix = /^(?:고속철도|공항철도|경부선|호남선|경전선|전라선|장항선|중앙선|태백선|영동선|동해선|경춘선|충북선|경북선|경의선|서해선|(?:서울|부산|대구|인천|광주|대전)?\d+호선)$/
 const regions = new Map(Object.entries({
@@ -281,20 +285,19 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
       { cloud_cover: '%', precipitation_probability: '%' }),
     observationWalk, nearbyWalkObservation, observationWalkCoverage,
     parkingGeometry: mappedParkingAt, confirmKakaoParking,
-    async parkingRegions(origin, signal, { includePublic = false, searchArea, regionalOnly = Boolean(searchArea) } = {}) {
+    async parkingRegions(origin, signal, { searchArea } = {}) {
       const boundary = await boundaryLoader().catch(() => null)
       signal.throwIfAborted()
       if (!boundary) return []
       if (!parkingAreasByBoundary.has(boundary)) parkingAreasByBoundary.set(boundary, createParkingRoadAreas(boundary))
       const areas = parkingAreasByBoundary.get(boundary)
-      const area = searchArea ? `administrative:${searchArea.id}:${regionalOnly}` : areas.roadArea(origin)
+      const area = searchArea ? `administrative:${searchArea.id}` : areas.roadArea(origin)
       if (!areas.regions.has(area)) {
         const extent = searchArea ? observationAreaBoundary(searchArea, boundary) : areas.boundaryFor(area)
         const includesParking = searchArea ? point => areaContains(extent, point) : point => areas.roadArea(point) === area
         const labels = namedSites.map(site => ({ ...site, area: site.address.split(/\s+/).slice(0, 2).join(' ') }))
         const cells = createParkingRegions(extent, labels.filter(includesParking),
-          parkingObservationSites.filter(site => includesParking(site.parking)),
-          publicObservationSites.filter(site => (regionalOnly || site.approach) && includesParking(site)))
+          parkingObservationSites.filter(site => includesParking(site.parking)))
         for (const region of cells.values()) region.includesParking = includesParking
         areas.regions.set(area, cells)
       }
@@ -306,7 +309,6 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
       if (originRegion) regions.unshift(originRegion)
       return regions.map(region => ({
         ...region,
-        ...(includePublic && !region.publishedSite ? region.publishedPublicView : null),
         origin_area: originIds.has(region.id),
       }))
     },
@@ -319,21 +321,21 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
         return []
       }
     },
-    async parkingCandidatesInRegion(region, signal, { includePublic = false, searchArea, regionalOnly = Boolean(searchArea) } = {}) {
+    async parkingCandidatesInRegion(region, signal, {
+      includePublic = false, searchArea, regionalOnly = Boolean(searchArea), lookupLiveViewpoints = true,
+    } = {}) {
       const snapshot = await snapshotLoader().catch(() => null)
       signal.throwIfAborted()
       const published = region.publishedParking ??
         parkingObservationSites.filter(({ parking }) => parkingRegionId(parking) === region.id)
       const byParking = new Map(published.map(row => [row.parking.url, row]))
-      const publicCandidates = includePublic ? publicObservationSites.filter(point =>
-        (regionalOnly || point.approach) && parkingRegionId(point) === region.id &&
-        (!region.includesParking || region.includesParking(point)))
-        .map(({ id, name, lat, lng, source, approach, hours, hours_source, closure }) => ({
-          publicView: { id: `public:${id}`, name, lat, lng, url: source, kind: 'public_view' },
-          approach, site: { same_site: true, source, access: { source: hours_source ?? source, hours } },
-          ...(closure && { closure }),
-        })) : []
-      if (!snapshot) return { candidates: [...byParking.values()], publicCandidates, incomplete: true, available: false }
+      if (!snapshot) return { candidates: [...byParking.values()], publicCandidates: [], incomplete: true, available: false }
+      const live = includePublic && lookupLiveViewpoints && region.bounds && kakao.observationViewpoints
+        ? await kakao.observationViewpoints(region.bounds, signal).catch(() => {
+          signal.throwIfAborted()
+          return { places: [], unavailable: true }
+        }) : null
+      signal.throwIfAborted()
       if (!parkingIndexesBySnapshot.has(snapshot)) parkingIndexesBySnapshot.set(snapshot, indexParkingSnapshot(snapshot))
       const { lots, views, publicViews } = parkingIndexesBySnapshot.get(snapshot)
       const at = clock()
@@ -342,14 +344,26 @@ export function createProviders({ env = process.env, clock = Date.now, snapshotL
         const geometry = mappedParkingAt(parking, at)
         byParking.set(parking.url, { parking, site: sameSiteView(geometry, views), geometry })
       }
-      if (includePublic) {
-        for (const view of publicViews.get(region.id) ?? []) {
-          if (!region.includesParking || region.includesParking(view.publicView)) {
-            publicCandidates.push(regionalOnly ? view : { ...view, ...mappedPublicViewApproach(view.publicView, at) })
-          }
-        }
-      }
-      return { candidates: [...byParking.values()], publicCandidates, incomplete: false, available: true }
+      const publicCandidates = includePublic ? (publicViews.get(region.id) ?? []).flatMap(view => {
+        const point = view.publicView
+        if (region.includesParking && !region.includesParking(point)) return []
+        const proof = viewpointEvidence.get(observationPointKey(point))
+        if (!proof && !view.site.access && genericViewpointNames.has(norm(point.name))) return []
+        const name = proof?.name ?? point.name
+        // Use the live listing to corroborate the place. Retain independent map coordinates for weather and routing.
+        const liveMatch = live?.places.some(place => norm(name) === norm(place.name) && haversineMeters(point, place) <= 80)
+        if (!proof && !view.site.access && !liveMatch && !namedViewpoint.test(name)) return []
+        const candidate = proof ? {
+          publicView: { ...point, id: `public:${proof.id}`, name, url: proof.source },
+          site: { ...view.site, source: proof.source, access: { source: proof.hours_source ?? proof.source, hours: proof.hours } },
+          approach: proof.approach, ...(proof.closure && { closure: proof.closure }),
+        } : view
+        const mappedApproach = !regionalOnly && !candidate.approach && mappedPublicViewApproach(candidate.publicView, at)
+        return [{ ...candidate, ...mappedApproach, ...(liveMatch && { liveMatch: true }) }]
+      }) : []
+      return { candidates: [...byParking.values()], publicCandidates, incomplete: false, available: true,
+        ...(live && { liveViewpoints: { checked: !live.unavailable, complete: live.complete,
+          matched: publicCandidates.filter(candidate => candidate.liveMatch).length } }) }
     },
     nakedEyeEvidence(point) {
       return nakedEyeSites.find(({ observationCoordinates: site }) =>

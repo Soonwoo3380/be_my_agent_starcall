@@ -105,11 +105,11 @@ function managedHours(site) {
 const alwaysOpen = { always_open: true }
 
 export function documentedObservationAccess(evidence, managedSite, from, until, evaluatedAt) {
-  if (!sourceExists(evidence?.source)) return 'unverified'
-  const hours = checkedSchedule(evidence.hours, Math.min(from, evaluatedAt))
+  const hours = sourceExists(evidence?.source) ? checkedSchedule(evidence.hours, Math.min(from, evaluatedAt)) : null
   const status = timeCoverage(hours, from, until)
-  if (status !== 'verified' || !managedSite?.day_visit_hours_kst) return status
-  return timeCoverage(managedHours(managedSite), from, until)
+  if (status === 'closed' || !managedSite?.day_visit_hours_kst) return status
+  const managedStatus = timeCoverage(managedHours(managedSite), from, until)
+  return status === 'verified' || managedStatus === 'closed' ? managedStatus : status
 }
 
 // Published schedules carry a check date per component. Weekly keys use

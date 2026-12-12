@@ -49,7 +49,7 @@ const toolSpecs = {
     }).refine(args => args.observe_at === undefined || args.observe_from === undefined && args.observe_until === undefined,
       '단일 관측 시각과 관측 구간을 함께 입력할 수 없습니다.'),
     output: { origin: shape.optional(), search_area: shape.optional(), search_scope: shape.optional(), search: shape.optional(),
-      plan: shape.optional(), candidates: z.array(shape).optional(), request_context: shape.optional(),
+      plan: shape.optional(), candidates: z.array(shape).optional(), reference_candidates: z.array(shape).optional(), request_context: shape.optional(),
       reason: z.string().optional(), tonight_reason: z.string().optional(), recheck: shape.optional() },
     formatAnswer: formatObservationPlan,
   },

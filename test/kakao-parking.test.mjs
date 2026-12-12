@@ -13,7 +13,7 @@ const geometry = { accessible: true, bounds: { west: 127.982, south: 35.481, eas
 const signal = new AbortController().signal
 
 test('administrative searches include verified viewpoints inside their own province without an origin', async () => {
-  const provider = createProviders()
+  const provider = createProviders({ env: {} })
   const jejuPoint = { lat: 33.3073805, lng: 126.4545616 }
   const gapyeongPoint = { lat: 37.9970827, lng: 127.5263578 }
   for (const [name, inside, outside, id] of [
@@ -29,8 +29,8 @@ test('administrative searches include verified viewpoints inside their own provi
     const discovery = await provider.parkingCandidatesInRegion(grid, signal, { searchArea, includePublic: true })
     assert.ok(discovery.publicCandidates.some(candidate => candidate.publicView.id === id))
     if (name === '제주') {
-      const legacy = await provider.parkingCandidatesInRegion(grid, signal, { includePublic: true })
-      assert.ok(!legacy.publicCandidates.some(candidate => candidate.publicView.id === id))
+      const driving = await provider.parkingCandidatesInRegion(grid, signal, { includePublic: true })
+      assert.ok(driving.publicCandidates.some(candidate => candidate.publicView.id === id))
     }
   }
 })
@@ -45,6 +45,39 @@ test('the public inventory can include a roadside open viewpoint without requiri
   assert.equal(garden.site.access.hours.always_open, true)
   const strict = await provider.parkingCandidatesInRegion(region, signal, { includePublic: false })
   assert.equal(strict.publicCandidates.length, 0)
+})
+
+test('each regional lookup finds an unregistered viewpoint while retaining the independent map coordinates', async t => {
+  const point = { lat: 37.5510849, lng: 128.0591723 }
+  const bounds = { west: 128, south: 37.5, east: 128.5, north: 38 }
+  const region = { id: parkingRegionId(point), bounds }
+  const category_name = '여행 > 관광,명소 > 전망대'
+  const document = { id: '12345', place_name: '호수길 전망대', category_name, category_group_code: 'AT4',
+    x: '128.0592', y: '37.5512', place_url: 'https://place.map.kakao.com/12345' }
+  let documents = [document, { ...document, id: '54321', place_name: '다른 지도에 없는 전망대',
+    place_url: 'https://place.map.kakao.com/54321' }]
+  const fetch = t.mock.method(globalThis, 'fetch', url => {
+    assert.equal(url.origin, 'https://dapi.kakao.com')
+    assert.equal(url.searchParams.get('rect'), '128,37.5,128.5,38')
+    assert.equal(url.searchParams.get('query'), '전망대')
+    return Response.json({ meta: { is_end: true }, documents })
+  })
+  const provider = createProviders({ env: { KAKAO_REST_API_KEY: 'test-key' } })
+  const query = () => provider.parkingCandidatesInRegion(region, signal, { includePublic: true, regionalOnly: true })
+  const first = await query()
+  const view = first.publicCandidates.find(({ publicView }) => publicView.name === '호수길전망대')
+  assert.equal(view.liveMatch, true)
+  assert.equal(view.publicView.lat, point.lat)
+  assert.equal(view.publicView.lng, point.lng)
+  assert.match(view.publicView.url, /^https:\/\/www\.openstreetmap\.org\//)
+  assert.equal(view.site.access, undefined)
+  assert.ok(!first.publicCandidates.some(({ publicView }) => publicView.name === '다른 지도에 없는 전망대'))
+
+  documents = []
+  const second = await query()
+  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal(second.liveViewpoints.matched, 0)
+  assert.ok(second.publicCandidates.some(({ publicView }) => publicView.id === view.publicView.id))
 })
 
 test('a shared station approach can resolve an unqualified transfer station without picking the parking pin', async t => {

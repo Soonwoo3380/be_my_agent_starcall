@@ -42,6 +42,8 @@ const gapLabels = {
   region_forecast_missing: '일부 지역의 하늘·예보 자료 미확인',
   region_forecast_limit: '지역 예보 검토 한도',
   parking_region_limit: '유망 지역의 주차장 조회 한도',
+  live_viewpoint_lookup_unavailable: '일부 지역의 카카오맵 전망대 검색 불가',
+  live_viewpoint_lookup_incomplete: '일부 지역의 카카오맵 전망대 검색 첫 페이지만 확인',
 }
 
 const isParkingSearch = search => search?.parking_only || search?.viewing_goal === 'naked_eye_sky'
@@ -257,7 +259,7 @@ function formatParkingPlan({ plan, tonight_reason: tonightReason, status, search
 }
 
 export function formatObservationExtras(result) {
-  const { plan, search, search_scope: scope, candidates } = result
+  const { plan, search, search_scope: scope, candidates, reference_candidates: referenceCandidates } = result
   const type = search?.coastal_distance_meters
   const requested = search?.requested_candidate_count
   const comparison = candidates?.slice(1).map(({ place, window, conditions, journey }) => {
@@ -269,12 +271,20 @@ export function formatObservationExtras(result) {
   })
   const found = candidates?.length ?? (plan ? 1 : 0)
   const shortage = requested && found < requested
+  const references = referenceCandidates?.map(({ place, window, conditions }) => {
+    const cloud = conditions?.max_cloud_cover_pct ?? conditions?.cloud_cover_pct
+    return `- [${text(place.name)}](${place.url}) · ${whenWindow(window)}${Number.isFinite(cloud) ? ` · 구름 최대 약 ${Math.round(cloud)}%` : ''}`
+  })
   return [
     scope && `탐색 지역은 ${text(scope.name)}입니다.`,
     type && `해안 범위는 [지도 해안선](${plan?.place_type_evidence?.source ?? 'https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-coastline/'})에서 ${type}m 이내입니다.`,
     comparison?.length && `**함께 확인한 후보**\n${comparison.join('\n')}`,
     shortage && `요청한 ${requested}곳 중 추천 조건을 충족한 곳은 ${found}곳입니다.${plan && search.incomplete
       ? ' 탐색을 완료하지 못했거나 일부 후보의 자료가 부족했어요.' : ''}`,
+    references?.length && `**하늘 조건을 확인한 지도 후보 · 야간 이용 및 현장 시야 미확인**\n${references.join('\n')}`,
+    search?.live_viewpoint_regions_checked > 0 && `카카오맵 실시간 검색 ${search.live_viewpoint_regions_checked}개 지역 · 두 지도에서 일치한 전망대 ${search.live_viewpoint_map_matches}곳`,
+    search?.gaps?.includes('live_viewpoint_lookup_unavailable') && '일부 지역의 카카오맵 전망대 검색 결과를 받지 못했어요.',
+    search?.gaps?.includes('live_viewpoint_lookup_incomplete') && '일부 지역의 카카오맵 전망대 검색은 첫 페이지만 확인했어요.',
   ].filter(Boolean).join('\n\n')
 }
 

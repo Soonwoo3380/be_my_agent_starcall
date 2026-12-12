@@ -16,7 +16,7 @@ const nonnegative = value => Number.isFinite(value) && value >= 0
 const validPoint = (lng, lat) => Number.isFinite(lng) && Number.isFinite(lat) && lng >= 124 && lng <= 132 && lat >= 32 && lat <= 39.5
 const decimal = value => typeof value === 'string' && value.trim() ? Number(value) : NaN
 const parkingCategory = 'PK6'
-const parkingPlaceUrl = /^https?:\/\/place\.map\.kakao\.com\/(\d+)\/?$/
+const placeDetailUrl = /^https?:\/\/place\.map\.kakao\.com\/(\d+)\/?$/
 const parkingCacheLifetimeMs = 120_000
 const routeFailures = new Map([[1, 'route-unavailable'], [101, 'road-unreachable'],
   [102, 'road-unreachable'], [103, 'road-unreachable'], [104, 'same-location'], [105, 'road-unreachable'],
@@ -84,7 +84,7 @@ export function createKakaoMaps(env, clock) {
       const name = typeof item?.place_name === 'string' && item.place_name.trim()
       const id = typeof item?.id === 'string' && item.id
       if (item?.category_group_code !== parkingCategory || !id || typeof item.place_url !== 'string' ||
-          parkingPlaceUrl.exec(item.place_url)?.[1] !== id ||
+          placeDetailUrl.exec(item.place_url)?.[1] !== id ||
           !name || !validPoint(lng, lat)) return []
       return [{ id, name, lat, lng, url: `https://place.map.kakao.com/${id}`,
         ...(kind === 'keyword' && { road_address: typeof item.road_address_name === 'string' ? item.road_address_name : '' }) }]
@@ -102,6 +102,26 @@ export function createKakaoMaps(env, clock) {
 
   function parkingPlacesByName(query, signal) {
     return parkingLookup('keyword', new URLSearchParams({ category_group_code: parkingCategory, query, size: '15' }), signal)
+  }
+
+  async function observationViewpoints({ west, south, east, north }, signal) {
+    const url = new URL('https://dapi.kakao.com/v2/local/search/keyword.json')
+    url.search = new URLSearchParams({ query: '전망대', category_group_code: 'AT4',
+      rect: `${west},${south},${east},${north}`, size: '15' }).toString()
+    const result = await request(url, localKey, AbortSignal.any([signal, AbortSignal.timeout(3_500)]))
+    if (!Array.isArray(result?.documents) || typeof result.meta?.is_end !== 'boolean') {
+      throw failure('kakao-viewpoint-response')
+    }
+    const places = result.documents.flatMap(item => {
+      const lat = decimal(item?.y), lng = decimal(item?.x)
+      const name = typeof item?.place_name === 'string' && item.place_name.trim()
+      const id = item?.id
+      if (item?.category_group_code !== 'AT4' || typeof item.category_name !== 'string' || !item.category_name.endsWith('> 전망대') ||
+          typeof id !== 'string' || typeof item.place_url !== 'string' || placeDetailUrl.exec(item.place_url)?.[1] !== id ||
+          !name || name === '전망대' || !validPoint(lng, lat) || lng < west || lng > east || lat < south || lat > north) return []
+      return [{ name, lat, lng }]
+    })
+    return { places, complete: result.meta.is_end }
   }
 
   async function drive(origin, destination, signal, fastest) {
@@ -136,5 +156,5 @@ export function createKakaoMaps(env, clock) {
     return value
   }
 
-  return { places, parkingPlaces, parkingPlacesByName, drive }
+  return { places, parkingPlaces, parkingPlacesByName, ...(localKey && { observationViewpoints }), drive }
 }

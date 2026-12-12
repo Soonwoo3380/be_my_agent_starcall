@@ -75,11 +75,10 @@ export function createParkingRoadAreas(boundary) {
   }
 }
 
-export function createParkingRegions(boundary, labels, publishedSites, publicSites = []) {
+export function createParkingRegions(boundary, labels, publishedSites) {
   const cells = new Map()
   const names = new Map(labels.map(site => [parkingRegionId(site), site.area]))
   const published = new Map()
-  const documentedPublic = new Map(publicSites.map(point => [parkingRegionId(point), point]))
   for (const site of publishedSites) addToIndex(published, parkingRegionId(site.parking), site)
 
   for (const polygon of boundary.geometry.coordinates) {
@@ -94,11 +93,9 @@ export function createParkingRegions(boundary, labels, publishedSites, publicSit
         if (!land) continue
         const publishedParking = published.get(id) ?? []
         const publishedView = publishedParking.find(candidate => candidate.site?.same_site)
-        const publicView = documentedPublic.get(id)
         const { lat, lng } = publishedView?.parking ?? land
         const name = names.get(id) ?? `국내 관측 격자 ${bounds.south.toFixed(1)}°N ${bounds.west.toFixed(1)}°E`
-        cells.set(id, { id, name, lat, lng, bounds, publishedSite: Boolean(publishedView), publishedParking,
-          ...(publicView && { publishedPublicView: { lat: publicView.lat, lng: publicView.lng } }) })
+        cells.set(id, { id, name, lat, lng, bounds, publishedSite: Boolean(publishedView), publishedParking })
       }
     }
   }
@@ -144,8 +141,8 @@ export function indexParkingSnapshot(snapshot) {
       ...(access ? { access } : !hours.opening_hours ? { map_point: { lat, lng } } : {}) }
     addToIndex(views, tileKey(tileIndex(lng), tileIndex(lat)), { lat, lng, site })
     const name = tags['name:ko'] || tags.name
-    if (element.type === 'node' && name && !tags.highway &&
-        (access || !hours.opening_hours && publicAccess.has(hours.access ?? hours.foot))) {
+    if (element.type === 'node' && typeof name === 'string' && name.trim() && !tags.highway &&
+        !['off', 'closed'].includes(hours.opening_hours)) {
       addToIndex(publicViews, parkingRegionId({ lat, lng }), {
         publicView: { id: `public:${id}`, name, lat, lng, url, kind: 'public_view' },
         site,

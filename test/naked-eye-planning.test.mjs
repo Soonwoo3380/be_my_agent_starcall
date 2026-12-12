@@ -147,6 +147,53 @@ test('a cloudy regional tonight does not recommend another night or ask for an o
   assert.doesNotMatch(result.answer, /출발하시나요/)
 })
 
+test('regional discovery returns weather-checked references without counting places with unverified or closed access', async t => {
+  const unknown = { id: 'view-unknown', name: '합성 전망대', kind: 'public_view', lat: 33.3, lng: 126.45,
+    url: 'https://example.org/unknown-view' }
+  const closed = { ...unknown, id: 'view-closed', name: '합성 주간 전망대', lat: 33.35,
+    url: 'https://example.org/day-only-view' }
+  const managed = { ...unknown, id: 'managed-view-closed', name: '합성 관리 구역 전망대', lat: 33.38,
+    url: 'https://example.org/managed-view' }
+  const dayHours = Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map(day => [day, [['09:00', '16:00']]]))
+  const { plan, calls } = await fixture(t, { sites: [], records: [proof(unknown), proof(closed), proof(managed)], roadViews: [
+    { publicView: unknown, site: { same_site: true, source: unknown.url } },
+    { publicView: closed, site: { same_site: true, source: closed.url,
+      access: { source: closed.url, hours: { checked_date_kst: '2026-12-01', weekly: dayHours } } } },
+    { publicView: managed, site: { same_site: true, source: managed.url } },
+  ], overrides: { async regionalData(points) {
+    return points.map(point => key(point) === key(managed)
+      ? { site: { published_day_access_area: { day_visit_hours_kst: [9, 16] } } } : {})
+  } } })
+  const result = await plan({ search_area: '제주', tonight_only: true, candidate_count: 3 })
+  assert.equal(result.status, 'no_plan')
+  assert.deepEqual(result.candidates, [])
+  assert.deepEqual(result.reference_candidates?.map(({ place, access_status }) => [place.id, access_status]),
+    [[unknown.id, 'night_access_unverified']])
+  assert.equal(result.search.parking_candidate_outcomes.night_access_closed, 2)
+  assert.match(result.answer, /하늘 조건을 확인한 지도 후보 · 야간 이용 및 현장 시야 미확인[\s\S]*합성 전망대/)
+  assert.doesNotMatch(result.answer, /합성 주간 전망대|합성 관리 구역 전망대/)
+  assert.equal(calls.routes.length, 0)
+})
+
+test('live viewpoint coverage includes unique regions from both forecast passes', async t => {
+  const lookups = []
+  const { plan } = await fixture(t, {
+    regionCloud: (_, point, days) => (point.lat === near.lat ? days === 4 : days === 7) ? 8 : 95,
+    overrides: {
+      async parkingCandidatesInRegion(region) {
+        lookups.push(region.id)
+        return { available: true, candidates: [],
+          liveViewpoints: { checked: true, complete: region.id === key(far), matched: 1 } }
+      },
+    },
+  })
+  const result = await plan({ search_area: '전국' })
+  assert.deepEqual(lookups, [key(near), key(far)])
+  assert.equal(result.search.live_viewpoint_regions_checked, 2)
+  assert.equal(result.search.live_viewpoint_map_matches, 2)
+  assert.ok(result.search.gaps.includes('live_viewpoint_lookup_incomplete'))
+})
+
 test('unscoped naked-eye discovery compares nationwide tonight while preserving explicit constraints', async t => {
   const west = { ...near, lat: 33.30738, lng: 126.45456 }
   const east = { ...far, lat: 33.458, lng: 126.94 }
